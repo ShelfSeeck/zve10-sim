@@ -1,0 +1,109 @@
+"""Hardware input and simulation state bridge over SerialBus and FramePipeline."""
+from __future__ import annotations
+
+import time
+from typing import Any, Callable
+
+from .capture import FramePipeline
+from .config import validate_uart_token
+from .serial_bus import SerialBus
+
+
+class InputBridge:
+    def __init__(
+        self,
+        serial: SerialBus,
+        pipeline: FramePipeline,
+        is_powered: Callable[[], bool],
+        get_state: Callable[[], dict[str, Any]],
+        scene: str = "scenic",
+    ) -> None:
+        self._serial = serial
+        self._pipeline = pipeline
+        self._is_powered = is_powered
+        self._get_state = get_state
+
+        self.scene = scene
+        self.flipped = 0
+        self.rec = 0
+        self.exp_mode = 1
+        self.temp_box_raw = 650
+        self.temp_batt_f = 95
+
+    def reset_volatile(self) -> None:
+        self.flipped = 0
+        self.rec = 0
+
+    def send_key(self, code: str, action: str = "click", hold_ms: int = 650) -> dict[str, Any]:
+        if not self._is_powered():
+            return {"ok": True, "powered": False}
+        validate_uart_token(code, "code")
+        validate_uart_token(action, "action")
+        self._pipeline.mark_input_ts()
+        if action == "long":
+            self._serial.send_cmd(f"KEYIN {code} press")
+            time.sleep(max(0.05, min(10.0, hold_ms / 1000.0)))
+            self._serial.send_cmd(f"KEYIN {code} release")
+        else:
+            self._serial.send_cmd(f"KEYIN {code} {action}")
+        return {"ok": True}
+
+    def send_dial(self, target: str = "wheel", delta: int = 1) -> dict[str, Any]:
+        if not self._is_powered():
+            return {"ok": True, "powered": False}
+        validate_uart_token(target, "target")
+        clamped = max(-32, min(32, int(delta)))
+        self._pipeline.mark_input_ts()
+        self._serial.send_cmd(f"DIAL {target} {clamped}")
+        return {"ok": True}
+
+    def send_touch(
+        self, action: str = "tap", x: int = 0, y: int = 0, x2: int = 0, y2: int = 0, steps: int = 5
+    ) -> dict[str, Any]:
+        if not self._is_powered():
+            return {"ok": True, "powered": False}
+        validate_uart_token(action, "action")
+        if action != "move":
+            self._pipeline.mark_input_ts()
+        if action == "swipe":
+            n_steps = max(2, min(30, int(steps)))
+            self._serial.send_cmd(f"TOUCH down {int(x)} {int(y)}")
+            for i in range(1, n_steps + 1):
+                mx = int(x + (x2 - x) * i / n_steps)
+                my = int(y + (y2 - y) * i / n_steps)
+                time.sleep(0.018)
+                self._serial.send_cmd(f"TOUCH move {mx} {my}")
+            self._serial.send_cmd(f"TOUCH up {int(x2)} {int(y2)}")
+        else:
+            self._serial.send_cmd(f"TOUCH {action} {int(x)} {int(y)}")
+        return {"ok": True}
+
+    def update_sim(self, body: dict[str, Any]) -> dict[str, Any]:
+        if "scene" in body:
+            self.scene = str(body["scene"])
+            self._pipeline.recompose(self.scene)
+        if not self._is_powered():
+            return self._get_state()
+        if "flip" in body:
+            self.flipped = 1 if body["flip"] else 0
+            self._serial.send_cmd(f"FLIP {self.flipped}")
+            self._serial.send_cmd("REPAINT")
+        if "rec" in body:
+            self.rec = 1 if body["rec"] else 0
+            self._serial.send_cmd(f"SET_REC {self.rec}")
+            self._serial.send_cmd("REPAINT")
+        if "exp_mode" in body:
+            self.exp_mode = int(body["exp_mode"])
+            self._serial.send_cmd(f"SET_EXP_MODE {self.exp_mode}")
+        if "temp_box_raw" in body or "temp_batt_f" in body:
+            self.temp_box_raw = int(body.get("temp_box_raw", self.temp_box_raw))
+            self.temp_batt_f = int(body.get("temp_batt_f", self.temp_batt_f))
+            self._serial.send_cmd(f"SET_TEMP {self.temp_box_raw} {self.temp_batt_f}")
+        if "shoot_mode" in body:
+            sm = validate_uart_token(str(body["shoot_mode"]), "shoot_mode")
+            self._serial.send_cmd(f"SHOOTMODE {sm}")
+        if body.get("open_menu"):
+            self._serial.send_cmd("OPEN_MENU")
+        if body.get("repaint"):
+            self._serial.send_cmd("REPAINT")
+        return self._get_state()

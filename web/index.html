@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Sony ZV-E10</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <main id="main-console" class="camera-console" aria-label="Sony ZV-E10 实机控制台">
+    <!-- Top Plate Real Photo -->
+    <section class="camera-stage top-stage" aria-label="机顶实体按键区">
+      <img
+        src="/assets/zve10-top.png"
+        width="1024"
+        height="584"
+        alt="Sony ZV-E10 机顶"
+        class="camera-photo"
+        draggable="false"
+      >
+      <button type="button" class="hotspot hotspot-pill" id="btn-power" style="left: 58.20%; top: 58.73%; width: 10.55%; height: 8.90%;" aria-pressed="true" aria-label="电源 ON/OFF" title="开机 / 关机"></button>
+      <button type="button" class="hotspot hotspot-circle" id="btn-top-mode" style="left: 64.84%; top: 74.66%; width: 5.66%; height: 9.93%;" aria-label="拍摄模式切换" title="照片 / 视频 / S&Q"></button>
+      <button type="button" class="hotspot hotspot-circle" style="left: 73.14%; top: 56.34%; width: 7.62%; height: 13.36%;" data-hold-key="0x150104C0" aria-label="MOVIE 录像" title="MOVIE (R)"></button>
+      <button type="button" class="hotspot hotspot-circle" style="left: 85.55%; top: 57.71%; width: 5.86%; height: 10.27%;" data-hold-key="0x150102A0" aria-label="C1" title="C1 (C)"></button>
+      <button type="button" class="hotspot hotspot-pill" id="btn-zoom-w" style="left: 71.09%; top: 38.01%; width: 4.49%; height: 9.25%;" data-hold-key="0x15010210" aria-label="W 广角" title="W (按住)"></button>
+      <button type="button" class="hotspot hotspot-circle" id="btn-top-shutter" style="left: 76.17%; top: 36.30%; width: 7.23%; height: 12.67%;" aria-label="快门 S1 / Shift+点击 S2" title="快门 S1 / Shift S2"></button>
+      <button type="button" class="hotspot hotspot-pill" id="btn-zoom-t" style="left: 83.98%; top: 38.01%; width: 4.49%; height: 9.25%;" data-hold-key="0x15010200" aria-label="T 长焦" title="T (按住)"></button>
+      <div class="hotspot-dial" id="top-dial-widget" style="left: 77.25%; top: 72.09%; width: 12.89%; height: 22.60%;" title="机顶拨盘 (滚轮 / 点击左右)">
+        <button type="button" class="dial-half" data-dial="top" data-delta="-1" aria-label="机顶拨盘逆时针"></button>
+        <button type="button" class="dial-half" data-dial="top" data-delta="1" aria-label="机顶拨盘顺时针"></button>
+      </div>
+    </section>
+
+    <!-- Rear Body Real Photo + Embedded 640x480 LCD -->
+    <section class="camera-stage rear-stage" id="lcd-frame" data-flipped="0" data-powered="1" aria-label="机身背面与触摸屏">
+      <img
+        src="/assets/zve10-rear.png"
+        width="1024"
+        height="543"
+        alt="Sony ZV-E10 背面"
+        class="camera-photo"
+        draggable="false"
+      >
+
+      <div class="lcd-slot" id="lcd-viewport" style="left: 17.97%; top: 19.89%; width: 48.73%; height: 69.24%;">
+        <img id="lcd-stream" src="/api/stream" width="640" height="480" alt="640×480 取景画面" draggable="false">
+        <div id="touch-surface" class="touch-surface" role="application" aria-label="触摸屏" tabindex="0"></div>
+        <div class="touch-hud" id="touch-hud" hidden aria-hidden="true">0, 0</div>
+        <div class="lcd-overlay" id="lcd-overlay" hidden>
+          <span class="spinner" aria-hidden="true"></span>
+          <span id="lcd-overlay-text">启动中…</span>
+        </div>
+      </div>
+
+      <button type="button" class="hotspot hotspot-circle" style="left: 71.97%; top: 17.68%; width: 5.66%; height: 10.68%;" data-hold-key="0x150100F0" aria-label="MENU" title="MENU (M)"></button>
+      <button type="button" class="hotspot hotspot-circle" id="btn-fn" style="left: 71.97%; top: 34.25%; width: 5.66%; height: 10.68%;" data-hold-key="0x15010100" aria-label="Fn" title="Fn (F · 长按调色盘)"></button>
+
+      <div class="hotspot-wheel-ring" id="wheel-assembly" style="left: 73.24%; top: 49.72%; width: 14.26%; height: 26.89%;" title="控制拨轮 (滚轮 / 按住绕圈滑动)"></div>
+      <button type="button" class="hotspot hotspot-dpad" style="left: 77.64%; top: 50.09%; width: 5.47%; height: 7.18%;" data-hold-key="0x15010050" aria-label="上 / DISP" title="上 / DISP"></button>
+      <button type="button" class="hotspot hotspot-dpad" style="left: 77.64%; top: 69.06%; width: 5.47%; height: 7.18%;" data-hold-key="0x15010060" aria-label="下" title="下"></button>
+      <button type="button" class="hotspot hotspot-dpad" style="left: 73.44%; top: 58.01%; width: 3.81%; height: 10.31%;" data-hold-key="0x15010080" aria-label="左" title="左"></button>
+      <button type="button" class="hotspot hotspot-dpad" style="left: 83.50%; top: 58.01%; width: 3.81%; height: 10.31%;" data-hold-key="0x15010070" aria-label="右 / ISO" title="右 / ISO"></button>
+      <button type="button" class="hotspot hotspot-circle" id="btn-center" style="left: 77.44%; top: 57.64%; width: 5.86%; height: 11.05%;" data-hold-key="0x15010040" aria-label="确定" title="确定 (Enter · 长按模式拨盘)"></button>
+
+      <button type="button" class="hotspot hotspot-circle" style="left: 71.97%; top: 82.14%; width: 5.66%; height: 10.68%;" data-hold-key="0x150100D0" aria-label="回放" title="回放 (P)"></button>
+      <button type="button" class="hotspot hotspot-circle" style="left: 81.74%; top: 82.14%; width: 5.66%; height: 10.68%;" data-hold-key="0x150100E0" aria-label="删除 / C2" title="删除 / C2"></button>
+    </section>
+
+    <!-- Minimal Flat Borderless Control Strip -->
+    <div class="strip-wrap">
+      <div class="flat-row">
+        <button type="button" class="flat-btn" id="btn-swipe-drawer">左缘滑入</button>
+        <button type="button" class="flat-btn" data-long-key="0x15010100" data-hold-ms="650">长按Fn</button>
+        <button type="button" class="flat-btn" data-long-key="0x15010040" data-hold-ms="600">长按确定</button>
+        <button type="button" class="flat-btn" data-key="0x15010020">快门S1</button>
+        <button type="button" class="flat-btn" data-dial="wheel" data-delta="-1">拨轮-</button>
+        <button type="button" class="flat-btn" data-dial="wheel" data-delta="1">拨轮+</button>
+        <button type="button" class="flat-btn" data-dial="top" data-delta="-1">顶盘-</button>
+        <button type="button" class="flat-btn" data-dial="top" data-delta="1">顶盘+</button>
+        <button type="button" class="flat-btn" id="btn-flip" aria-pressed="false">180°</button>
+        <button type="button" class="flat-btn flat-rec" id="btn-rec-sim" aria-pressed="false">REC</button>
+        <button type="button" class="flat-btn" data-exp="1" aria-pressed="true">P</button>
+        <button type="button" class="flat-btn" data-exp="2" aria-pressed="false">A</button>
+        <button type="button" class="flat-btn" data-exp="3" aria-pressed="false">S</button>
+        <button type="button" class="flat-btn" data-exp="4" aria-pressed="false">M</button>
+        <button type="button" class="flat-btn" id="btn-shot">截图</button>
+      </div>
+
+      <div class="flat-row">
+        <button type="button" class="flat-btn" data-scene="scenic" aria-pressed="false">实景</button>
+        <button type="button" class="flat-btn" data-scene="studio" aria-pressed="false">色卡</button>
+        <button type="button" class="flat-btn" data-scene="highkey" aria-pressed="false">亮天</button>
+        <button type="button" class="flat-btn" data-scene="raw_black" aria-pressed="false">纯黑</button>
+        <span class="gap" aria-hidden="true"></span>
+        <button type="button" class="flat-btn" data-temp-preset="normal" aria-pressed="true">常温</button>
+        <button type="button" class="flat-btn" data-temp-preset="warn" aria-pressed="false">告警</button>
+        <button type="button" class="flat-btn" data-temp-preset="danger" aria-pressed="false">红温</button>
+        <span class="gap" aria-hidden="true"></span>
+        <span id="profile-group" class="profile-group">
+          <button type="button" class="flat-btn" data-profile="stock" aria-pressed="true">原厂</button>
+        </span>
+        <button type="button" class="flat-btn" data-profile="custom" aria-pressed="false">外置.so</button>
+        <input type="text" id="input-custom-so" class="flat-input" placeholder="/path/to/plugin.so (多个逗号分隔)" autocomplete="off" hidden>
+        <button type="button" class="flat-btn" data-lang="cn" aria-pressed="true">中文</button>
+        <button type="button" class="flat-btn" data-lang="jp" aria-pressed="false">日语</button>
+        <button type="button" class="flat-btn" id="btn-reload">重启</button>
+        <button type="button" class="flat-btn" id="btn-factory-reset">出厂复位</button>
+        <span class="gap" aria-hidden="true"></span>
+        <button type="button" class="flat-btn" id="btn-toggle-logs" aria-pressed="false">日志</button>
+        <span class="metric-text" id="hdr-metric" aria-live="polite">连接中…</span>
+      </div>
+
+      <!-- Collapsible Borderless Logs Drawer -->
+      <div class="logs-drawer" id="logs-drawer" hidden>
+        <div class="log-flags" id="log-status-grid">
+          <span class="flag-pill" data-flag="init">init:0</span>
+          <span class="flag-pill" data-flag="menu">menu:0</span>
+          <span class="flag-pill" data-flag="fn">fn:0</span>
+          <span class="flag-pill" data-flag="qn">qn:0</span>
+          <span class="flag-pill" data-flag="caut">caut:0</span>
+          <span class="flag-pill" data-flag="ufb">ufb:0</span>
+          <span class="flag-pill" data-flag="wb">wb:0</span>
+          <span class="flag-pill" data-flag="pb">pb:0</span>
+        </div>
+        <div class="log-cols">
+          <pre class="log-box" id="plugin-log-box"></pre>
+          <pre class="log-box" id="harness-log-box"></pre>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <div class="toast-region" id="toast-region" aria-live="polite"></div>
+</body>
+</html>

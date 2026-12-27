@@ -1,0 +1,18 @@
+{
+  "default": "example-plugin",
+  "profiles": [
+    {
+      "id": "example-plugin",
+      "label": "Example Plugin",
+      "plugins": [
+        "/path/to/libexampleplugin.so"
+      ],
+      "sd_overlay": "/path/to/sd_overlay",
+      "fs_overlay": "/path/to/fs_overlay",
+      "plugin_log": "/log/example.log",
+      "env": {
+        "EXAMPLE_MODE": "1"
+      }
+    }
+  ]
+}

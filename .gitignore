@@ -1,0 +1,11 @@
+work/
+output/
+*.cpio
+*.img
+*.so
+*.o
+*.dmg
+*.log
+__pycache__/
+.venv/
+.DS_Store
