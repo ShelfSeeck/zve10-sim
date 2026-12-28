@@ -1,0 +1,273 @@
+{
+  "id": "a7m4",
+  "name": "Sony A7 IV",
+  "model_code": "ILCE-7M4",
+  "generation": "gen2_bionz_xr",
+  "soc": "CXD90057",
+  "arch": "aarch64",
+  "firmware": "6.02",
+  "aliases": ["ilce-7m4", "a7iv", "a7-iv"],
+  "description": "Sony A7 IV (ILCE-7M4, FW 6.02, model_id 0x1030081, Gen2 BIONZ XR CXD90057 AArch64) with 24GiB virtual RAM, appFw.so dispatch offsets, --skip-setup, and a7m4.run=1 boot profile.",
+  "display": {
+    "width": 640,
+    "height": 480,
+    "pixel_format": "xrgb8888",
+    "aspect": "4:3",
+    "touch_width": 640,
+    "touch_height": 480
+  },
+  "upstream": {
+    "repo": "a7m4-qemu",
+    "github_repo": "chocotan/a7m4-qemu",
+    "git_url": "https://github.com/chocotan/a7m4-qemu.git",
+    "env_var": "A7M4_QEMU_DIR",
+    "marker_files": [
+      "virt-packed.dtb",
+      "overwrite"
+    ]
+  },
+  "capabilities": {
+    "touch": true,
+    "flip": true,
+    "temp": true,
+    "rec": true,
+    "mode_dial": true,
+    "mode_dial_positions": ["AUTO", "P", "S", "A", "M", "MR1", "MR2", "MR3"],
+    "still_movie_sq": true,
+    "sd_hotplug": true,
+    "custom_cmos": true,
+    "plugins": true,
+    "device_rpc": true,
+    "persistent_nand": true,
+    "exp_mode": true,
+    "extra_dials": [
+      { "id": "front", "target": "front", "label": "前拨盘" },
+      { "id": "rear", "target": "rear", "label": "后拨盘" },
+      { "id": "exp", "target": "exp", "label": "曝光拨盘" }
+    ],
+    "langs": ["cn", "jp"]
+  },
+  "qemu": {
+    "machine": "virt",
+    "mem_backend_id": "a7m4ram",
+    "cpu": "cortex-a53",
+    "smp": 4,
+    "ram_mb": 24576,
+    "tb_size": 512,
+    "initrd_addr": "0x440000000",
+    "ddr_bytes": "0x140000000",
+    "cmdline": "console=ttyAMA0,115200n8 earlycon=pl011,0x09000000 rdinit=/init a7m4.run=1 loglevel=3"
+  },
+  "boot": {
+    "model_id": "0x1030081",
+    "exception_policy": "fault_halt",
+    "firmware_fault_watchdog": true,
+    "skip_setup": true,
+    "launch_flags": ["--skip-setup"],
+    "initrd_addr": "0x440000000",
+    "ddr_bytes": "0x140000000",
+    "appfw_offsets": {
+      "Application_System_Init": "0x183dbc0",
+      "create_screen": "0x186a51c",
+      "dispatch_slot": "0x584e0a8",
+      "dispatch_base": "0x584e098"
+    },
+    "sd_size_mb": 64
+  },
+  "input": {
+    "transport": ["fast_shm", "app32_server", "uart"],
+    "fast_shm_magic": "0x314D4853",
+    "memfd_offset": "0x3DE100000",
+    "dial_cw": "0x00000400",
+    "dial_ccw": "0xFFFFFC00",
+    "dial_release_event": false,
+    "mode_dial_code": "0x200",
+    "mode_dial_values": {
+      "AUTO": 1,
+      "P": 3,
+      "S": 4,
+      "A": 5,
+      "M": 6,
+      "MR1": 7,
+      "MR2": 19,
+      "MR3": 20
+    },
+    "shoot_switch_code": "0x201",
+    "shoot_switch_values": {
+      "still": 1,
+      "movie": 2,
+      "sq": 3
+    },
+    "keycodes": {
+      "SHUTTER_S1": "0x00a6",
+      "SHUTTER_HALF": "0x00a6",
+      "SHUTTER_S2": "0x00a7",
+      "SHUTTER_FULL": "0x00a7",
+      "MOVIE": "0x01f0",
+      "REC": "0x01f0",
+      "MENU": "0x7001",
+      "UP": "0x7002",
+      "DISP": "0x7002",
+      "DOWN": "0x7003",
+      "LEFT": "0x7004",
+      "RIGHT": "0x7005",
+      "ISO": "0x7005",
+      "ENTER": "0x7006",
+      "CENTER": "0x7006",
+      "PLAYBACK": "0x7007",
+      "DELETE": "0x7008",
+      "C4": "0x7008",
+      "FN": "0x7095",
+      "C1": "0x7096",
+      "C2": "0x7097",
+      "C3": "0x7098",
+      "AF_ON": "0x7099",
+      "AEL": "0x709a"
+    },
+    "dials": ["front", "rear", "exp", "wheel"],
+    "dial_codes": {
+      "front": "0x10000012",
+      "top": "0x10000013",
+      "exp": "0x10000013",
+      "wheel": "0x10000014",
+      "rear": "0x10000016"
+    }
+  },
+  "capture": {
+    "sources": ["fast_shm", "hosd_container", "mmap", "qmp_screendump", "qmp"],
+    "fast_shm_in_ram": false,
+    "memfd_offset": 16610492416
+  },
+  "resources": [
+    {
+      "id": "qemu_bin",
+      "label": "QEMU AArch64 binary (qemu-system-aarch64)",
+      "kind": "binary",
+      "source": "external",
+      "required": true,
+      "rel_path": "build/qemu-system-aarch64",
+      "fallback_rel_paths": [
+        "qemu-system-aarch64",
+        "runtime/qemu/build/qemu-system-aarch64",
+        "work/qemu-src/build/qemu-system-aarch64"
+      ],
+      "override_key": "qemu_bin",
+      "env_var": "A7M4_QEMU_BIN",
+      "hint": "Build chocotan/a7m4-qemu or pass --qemu-bin / set A7M4_QEMU_BIN"
+    },
+    {
+      "id": "kernel_img",
+      "label": "A7 IV ARM64 Linux Kernel Image",
+      "kind": "file",
+      "source": "external",
+      "required": true,
+      "rel_path": "work/Image",
+      "fallback_rel_paths": [
+        "Image",
+        "runtime/Image",
+        "work/kbuild/arch/arm64/boot/Image"
+      ],
+      "override_key": "kernel_img",
+      "env_var": "A7M4_KERNEL",
+      "hint": "Prepare kernel Image in a7m4-qemu or pass --kernel / set A7M4_KERNEL"
+    },
+    {
+      "id": "initrd",
+      "label": "A7 IV Initramfs Image (INITRD_ADDR=0x440000000)",
+      "kind": "file",
+      "source": "external",
+      "required": true,
+      "rel_path": "work/initramfs.cpio.gz",
+      "fallback_rel_paths": [
+        "initramfs.cpio.gz",
+        "work/initrd.img",
+        "runtime/initramfs.cpio.gz"
+      ],
+      "env_var": "A7M4_INITRD",
+      "hint": "Prepare initramfs from official Sony ILCE-7M4 FW 6.02 in a7m4-qemu"
+    },
+    {
+      "id": "dtb",
+      "label": "Device Tree Blob (virt-packed.dtb)",
+      "kind": "file",
+      "source": "external",
+      "required": true,
+      "rel_path": "virt-packed.dtb",
+      "fallback_rel_paths": [
+        "work/virt-packed.dtb",
+        "runtime/virt-packed.dtb"
+      ],
+      "env_var": "A7M4_DTB",
+      "hint": "Generate virt-packed.dtb in a7m4-qemu"
+    },
+    {
+      "id": "firmware_path",
+      "label": "Official Sony ILCE-7M4 FW 6.02 Package (BODYDATA.DAT)",
+      "kind": "file",
+      "source": "external",
+      "required": false,
+      "rel_path": "BODYDATA.DAT",
+      "fallback_rel_paths": ["firmware/BODYDATA.DAT"],
+      "override_key": "firmware_path",
+      "env_var": "A7M4_FIRMWARE",
+      "hint": "Optional if initramfs is already staged; pass --firmware or bind via manage_resources"
+    },
+    {
+      "id": "overwrite_dir",
+      "label": "Upstream Guest Overwrite Directory",
+      "kind": "directory",
+      "source": "external",
+      "required": false,
+      "rel_path": "overwrite",
+      "hint": "Optional upstream overwrite/ files merged before boot"
+    },
+    {
+      "id": "dtc_bin",
+      "label": "Device Tree Compiler (dtc)",
+      "kind": "binary",
+      "source": "external",
+      "required": false,
+      "rel_path": "runtime/tools/dtc",
+      "fallback_rel_paths": ["tools/dtc"],
+      "hint": "Optional dtc binary; falls back to python libfdt, system dtc, or pure-Python FDT patcher"
+    },
+    {
+      "id": "harness_gen2_agent",
+      "label": "Gen2 Guest Agent (sim-gen2-agent)",
+      "kind": "artifact",
+      "source": "repo",
+      "required": false,
+      "rel_path": "work/bin/a7m4/sim-gen2-agent",
+      "hint": "Optional: run `make build MODEL=a7m4` to compile AArch64 Gen2 agent"
+    },
+    {
+      "id": "harness_gen2_preload",
+      "label": "Gen2 LD_PRELOAD Wrapper (libsim-gen2-preload.so)",
+      "kind": "artifact",
+      "source": "repo",
+      "required": false,
+      "rel_path": "work/bin/a7m4/libsim-gen2-preload.so",
+      "hint": "Optional: run `make build MODEL=a7m4` to compile AArch64 preload library"
+    },
+    {
+      "id": "harness_shd",
+      "label": "Guest Device RPC Daemon (sim-shd)",
+      "kind": "artifact",
+      "source": "repo",
+      "required": false,
+      "rel_path": "work/bin/a7m4/sim-shd",
+      "hint": "Optional: run `make build MODEL=a7m4` to compile AArch64 sim-shd"
+    },
+    {
+      "id": "host_morton_dec",
+      "label": "Host Fast Frame Decoder (libmorton_dec.so)",
+      "kind": "artifact",
+      "source": "repo",
+      "required": false,
+      "rel_path": "work/bin/libmorton_dec.so",
+      "hint": "Optional native accelerator (`make build`); pure-Python fallback active when absent"
+    }
+  ],
+  "body_file": "body.json",
+  "adapter_file": "adapter.py"
+}

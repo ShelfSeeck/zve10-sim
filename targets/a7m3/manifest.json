@@ -1,0 +1,172 @@
+{
+  "id": "a7m3",
+  "name": "Sony Alpha 7 III",
+  "model_code": "ILCE-7M3",
+  "generation": "gen1_astra",
+  "soc": "CXD90045",
+  "arch": "armv7",
+  "firmware": "4.04",
+  "aliases": ["ilce-7m3", "a7iii"],
+  "description": "Sony Alpha 7 III (ILCE-7M3, FW 4.04, board 0x71030014, Gen1 Astra ARMv7 Cortex-A9).",
+  "display": {
+    "width": 640,
+    "height": 480,
+    "pixel_format": "rgba4444",
+    "aspect": "4:3",
+    "touch_width": 640,
+    "touch_height": 480
+  },
+  "upstream": {
+    "repo": "a7m3-qemu",
+    "github_repo": "chocotan/a7m3-qemu",
+    "env_var": "A7M3_QEMU_DIR",
+    "marker_files": [
+      "work/qemu-src/build-a7m3/qemu-system-arm",
+      "work/kbuild-ui/arch/arm/boot/Image",
+      "work/initramfs-ui"
+    ]
+  },
+  "capabilities": {
+    "touch": true,
+    "flip": false,
+    "temp": true,
+    "rec": true,
+    "mode_dial": true,
+    "mode_dial_positions": ["AUTO", "P", "A", "S", "M", "1", "2", "S&Q"],
+    "still_movie_sq": false,
+    "sd_hotplug": false,
+    "custom_cmos": false,
+    "plugins": true,
+    "device_rpc": true,
+    "persistent_nand": true,
+    "exp_mode": true,
+    "extra_dials": [
+      { "id": "front", "target": "front", "label": "前拨盘" }
+    ],
+    "langs": ["cn", "jp"]
+  },
+  "qemu": {
+    "machine": "a7m3",
+    "mem_backend_id": "a7m3ram",
+    "cpu": "cortex-a9",
+    "smp": 1,
+    "ram_mb": 1024,
+    "tb_size": 512,
+    "cmdline": "console=ttyAM0,115200n8 cfg.uart=1 lpj=12000000 mem=1G@0 memrsv=0x1A5E000@0x02E68000 memrsv=512M@0x20000000:uc memrsv=128K@0x1ff00000 rdinit=/init loglevel=3"
+  },
+  "boot": {
+    "exception_policy": "auto_escape",
+    "patch_imdb": true,
+    "board_id": "0x71030014"
+  },
+  "input": {
+    "transport": ["uart"],
+    "keycodes": {
+      "SHUTTER_S1": "0x15010020",
+      "SHUTTER_S2": "0x15010030",
+      "ENTER": "0x15010060",
+      "CENTER": "0x15010060",
+      "UP": "0x150101a0",
+      "DISP": "0x150101a0",
+      "DOWN": "0x15010080",
+      "RIGHT": "0x15010090",
+      "ISO": "0x15010090",
+      "LEFT": "0x150100a0",
+      "PLAYBACK": "0x150100f0",
+      "DELETE": "0x15010100",
+      "MENU": "0x15010110",
+      "FN": "0x15010120",
+      "C1": "0x150102c0",
+      "C2": "0x150102d0",
+      "C3": "0x150102e0",
+      "MOVIE": "0x150104e0",
+      "AF_ON": "0x15010320"
+    },
+    "dials": ["front", "top", "wheel"]
+  },
+  "capture": {
+    "sources": ["mmap", "qmp", "qmp_pages"]
+  },
+  "resources": [
+    {
+      "id": "qemu_bin",
+      "label": "QEMU ARM binary (qemu-system-arm)",
+      "kind": "binary",
+      "source": "external",
+      "required": true,
+      "rel_path": "work/qemu-src/build-a7m3/qemu-system-arm",
+      "override_key": "qemu_bin",
+      "env_var": "A7M3_QEMU_BIN",
+      "hint": "Build a7m3-qemu or pass --qemu-bin / set A7M3_QEMU_BIN"
+    },
+    {
+      "id": "kernel_img",
+      "label": "A7M3 Linux Kernel Image",
+      "kind": "file",
+      "source": "external",
+      "required": true,
+      "rel_path": "work/kbuild-ui/arch/arm/boot/Image",
+      "override_key": "kernel_img",
+      "env_var": "A7M3_KERNEL",
+      "hint": "Build a7m3-qemu kernel or pass --kernel / set A7M3_KERNEL"
+    },
+    {
+      "id": "base_initramfs",
+      "label": "Unpacked Base Initramfs (initramfs-ui)",
+      "kind": "directory",
+      "source": "external",
+      "required": true,
+      "rel_path": "work/initramfs-ui",
+      "hint": "Prepare a7m3-qemu work/initramfs-ui from official firmware 4.04"
+    },
+    {
+      "id": "setting_dir",
+      "label": "Stock /setting Directory",
+      "kind": "directory",
+      "source": "external",
+      "required": false,
+      "rel_path": "work/setting",
+      "hint": "Unpack a7m3-qemu work/setting"
+    },
+    {
+      "id": "harness_observe",
+      "label": "Guest UI Observe Harness (libuiobserve-sim.so)",
+      "kind": "artifact",
+      "source": "repo",
+      "required": false,
+      "rel_path": "work/bin/a7m3/libuiobserve-sim.so",
+      "fallback_rel_paths": ["work/bin/libuiobserve-sim.so"],
+      "hint": "Run `make build` to compile c-harness"
+    },
+    {
+      "id": "harness_temp",
+      "label": "Guest Temp Stub (libsim-temp-stub.so)",
+      "kind": "artifact",
+      "source": "repo",
+      "required": false,
+      "rel_path": "work/bin/a7m3/libsim-temp-stub.so",
+      "fallback_rel_paths": ["work/bin/libsim-temp-stub.so"],
+      "hint": "Run `make build` to compile c-harness"
+    },
+    {
+      "id": "harness_shd",
+      "label": "Guest Device RPC Daemon (sim-shd)",
+      "kind": "artifact",
+      "source": "repo",
+      "required": false,
+      "rel_path": "work/bin/sim-shd",
+      "hint": "Run `make build` to compile sim-shd"
+    },
+    {
+      "id": "host_morton_dec",
+      "label": "Host Fast Frame Decoder (libmorton_dec.so)",
+      "kind": "artifact",
+      "source": "repo",
+      "required": false,
+      "rel_path": "work/bin/libmorton_dec.so",
+      "hint": "Optional native accelerator (`make build`); pure-Python fallback active when absent"
+    }
+  ],
+  "body_file": "body.json",
+  "adapter_file": "adapter.py"
+}

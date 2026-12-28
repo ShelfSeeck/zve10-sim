@@ -1,0 +1,214 @@
+{
+  "silhouette": "a7-evf-body",
+  "badge": "ILCE-7M3",
+  "top_photo": null,
+  "rear_photo": null,
+  "top_size": [1024, 584],
+  "rear_size": [1024, 543],
+  "lcd": {
+    "left": 17.97,
+    "top": 19.89,
+    "width": 48.73,
+    "height": 69.24,
+    "resolution": [640, 480]
+  },
+  "top_controls": [
+    {
+      "id": "mode-dial",
+      "type": "mode_dial",
+      "shape": "circle",
+      "label": "模式拨盘",
+      "title": "模式拨盘 (AUTO/P/A/S/M/1/2/S&Q)",
+      "positions": ["AUTO", "P", "A", "S", "M", "1", "2", "S&Q"],
+      "value": "M",
+      "rect": { "left": 21.50, "top": 52.00, "width": 12.50, "height": 21.92 }
+    },
+    {
+      "id": "power",
+      "type": "power_slide",
+      "shape": "pill",
+      "label": "电源 ON/OFF",
+      "title": "开机 / 关机",
+      "rect": { "left": 65.50, "top": 52.00, "width": 9.80, "height": 8.40 }
+    },
+    {
+      "id": "top-shutter",
+      "type": "shutter",
+      "shape": "circle",
+      "s1_code": "0x15010020",
+      "s2_code": "0x15010030",
+      "shortcut": " ",
+      "label": "快门 S1 / Shift+点击 S2",
+      "title": "快门 S1 / Shift S2",
+      "rect": { "left": 77.20, "top": 38.00, "width": 7.40, "height": 12.98 }
+    },
+    {
+      "id": "front-dial",
+      "type": "dial",
+      "mode": "linear",
+      "target": "front",
+      "shortcuts": { "dec": ",", "inc": "." },
+      "label": "前拨盘",
+      "title": "前拨盘",
+      "rect": { "left": 78.20, "top": 24.50, "width": 9.80, "height": 10.20 }
+    },
+    {
+      "id": "c1",
+      "type": "momentary",
+      "shape": "circle",
+      "code": "0x150102c0",
+      "shortcut": "c",
+      "label": "C1",
+      "title": "C1 (C)",
+      "rect": { "left": 74.50, "top": 57.50, "width": 5.60, "height": 9.82 }
+    },
+    {
+      "id": "c2",
+      "type": "momentary",
+      "shape": "circle",
+      "code": "0x150102d0",
+      "label": "C2",
+      "title": "C2",
+      "rect": { "left": 67.50, "top": 64.50, "width": 5.60, "height": 9.82 }
+    },
+    {
+      "id": "top-dial",
+      "type": "dial",
+      "mode": "linear",
+      "target": "top",
+      "shortcuts": { "dec": "[", "inc": "]" },
+      "label": "后拨盘",
+      "title": "后拨盘 (滚轮 / 点击左右)",
+      "rect": { "left": 78.50, "top": 62.50, "width": 11.20, "height": 19.60 }
+    }
+  ],
+  "rear_controls": [
+    {
+      "id": "menu",
+      "type": "momentary",
+      "shape": "circle",
+      "code": "0x15010110",
+      "shortcut": "m",
+      "label": "MENU",
+      "title": "MENU (M)",
+      "rect": { "left": 21.50, "top": 7.50, "width": 5.60, "height": 10.56 }
+    },
+    {
+      "id": "c3",
+      "type": "momentary",
+      "shape": "circle",
+      "code": "0x150102e0",
+      "label": "C3",
+      "title": "C3",
+      "rect": { "left": 29.00, "top": 7.50, "width": 5.60, "height": 10.56 }
+    },
+    {
+      "id": "movie",
+      "type": "momentary",
+      "shape": "circle",
+      "code": "0x150104e0",
+      "shortcut": "r",
+      "label": "MOVIE 录像",
+      "title": "MOVIE (R)",
+      "rect": { "left": 64.50, "top": 9.50, "width": 5.60, "height": 10.56 }
+    },
+    {
+      "id": "af-on",
+      "type": "momentary",
+      "shape": "circle",
+      "code": "0x15010320",
+      "label": "AF-ON",
+      "title": "AF-ON",
+      "rect": { "left": 71.50, "top": 18.50, "width": 5.60, "height": 10.56 }
+    },
+    {
+      "id": "fn",
+      "type": "momentary",
+      "shape": "circle",
+      "code": "0x15010120",
+      "shortcut": "f",
+      "label": "Fn",
+      "title": "Fn (F)",
+      "rect": { "left": 71.97, "top": 34.25, "width": 5.66, "height": 10.68 }
+    },
+    {
+      "id": "wheel",
+      "type": "dial",
+      "mode": "radial",
+      "target": "wheel",
+      "shortcuts": { "dec": "q", "inc": "e" },
+      "label": "控制拨轮",
+      "title": "控制拨轮 (滚轮 / 按住绕圈滑动)",
+      "rect": { "left": 73.24, "top": 49.72, "width": 14.26, "height": 26.89 }
+    },
+    {
+      "id": "up",
+      "type": "momentary",
+      "shape": "dpad",
+      "code": "0x150101a0",
+      "shortcut": "ArrowUp",
+      "label": "上 / DISP",
+      "title": "上 / DISP",
+      "rect": { "left": 77.64, "top": 50.09, "width": 5.47, "height": 7.18 }
+    },
+    {
+      "id": "down",
+      "type": "momentary",
+      "shape": "dpad",
+      "code": "0x15010080",
+      "shortcut": "ArrowDown",
+      "label": "下",
+      "title": "下",
+      "rect": { "left": 77.64, "top": 69.06, "width": 5.47, "height": 7.18 }
+    },
+    {
+      "id": "left",
+      "type": "momentary",
+      "shape": "dpad",
+      "code": "0x150100a0",
+      "shortcut": "ArrowLeft",
+      "label": "左",
+      "title": "左",
+      "rect": { "left": 73.44, "top": 58.01, "width": 3.81, "height": 10.31 }
+    },
+    {
+      "id": "right",
+      "type": "momentary",
+      "shape": "dpad",
+      "code": "0x15010090",
+      "shortcut": "ArrowRight",
+      "label": "右 / ISO",
+      "title": "右 / ISO",
+      "rect": { "left": 83.50, "top": 58.01, "width": 3.81, "height": 10.31 }
+    },
+    {
+      "id": "center",
+      "type": "momentary",
+      "shape": "circle",
+      "code": "0x15010060",
+      "shortcut": "Enter",
+      "label": "确定",
+      "title": "确定 (Enter)",
+      "rect": { "left": 77.44, "top": 57.64, "width": 5.86, "height": 11.05 }
+    },
+    {
+      "id": "playback",
+      "type": "momentary",
+      "shape": "circle",
+      "code": "0x150100f0",
+      "shortcut": "p",
+      "label": "回放",
+      "title": "回放 (P)",
+      "rect": { "left": 71.97, "top": 82.14, "width": 5.66, "height": 10.68 }
+    },
+    {
+      "id": "delete",
+      "type": "momentary",
+      "shape": "circle",
+      "code": "0x15010100",
+      "label": "删除",
+      "title": "删除",
+      "rect": { "left": 81.74, "top": 82.14, "width": 5.66, "height": 10.68 }
+    }
+  ]
+}

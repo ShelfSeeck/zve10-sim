@@ -1,0 +1,266 @@
+{
+  "id": "fx30",
+  "name": "Sony FX30",
+  "model_code": "ILME-FX30",
+  "generation": "gen2_bionz_xr",
+  "soc": "CXD90057",
+  "arch": "aarch64",
+  "firmware": "6.01",
+  "aliases": ["ilme-fx30"],
+  "description": "Sony Cinema Line FX30 (ILME-FX30, FW 6.01, model_id 0x11030082, Gen2 BIONZ XR CXD90057 AArch64) with fx30.run=1, exact memrsv map, /tmp/fx30-key.request mailbox + App32 input, ramfb QMP screendump, 128MiB virtual SD, and optional profile flags.",
+  "display": {
+    "width": 640,
+    "height": 480,
+    "pixel_format": "rgb24",
+    "aspect": "4:3",
+    "touch_width": 640,
+    "touch_height": 480
+  },
+  "upstream": {
+    "repo": "fx30-qemu",
+    "github_repo": "chocotan/fx30-qemu",
+    "git_url": "https://github.com/chocotan/fx30-qemu.git",
+    "env_var": "FX30_QEMU_DIR",
+    "marker_files": [
+      "virt-packed.dtb",
+      "overwrite"
+    ]
+  },
+  "capabilities": {
+    "touch": true,
+    "flip": true,
+    "temp": true,
+    "rec": true,
+    "mode_dial": false,
+    "mode_dial_positions": [],
+    "still_movie_sq": true,
+    "sd_hotplug": true,
+    "custom_cmos": true,
+    "plugins": true,
+    "device_rpc": true,
+    "persistent_nand": true,
+    "exp_mode": true,
+    "extra_dials": [
+      { "id": "front", "target": "front", "label": "前拨盘" },
+      { "id": "rear", "target": "rear", "label": "后拨盘" }
+    ],
+    "langs": ["cn", "jp"]
+  },
+  "qemu": {
+    "machine": "virt",
+    "mem_backend_id": "fx30ram",
+    "cpu": "cortex-a53",
+    "smp": 4,
+    "ram_mb": 16384,
+    "tb_size": 512,
+    "cmdline": "console=ttyAMA0,115200n8 earlycon=pl011,0x09000000 rdinit=/init fx30.run=1 memrsv=0x00020000@0x41d000000:uc memrsv=0x00500000@0x41e100000:uc memrsv=0x00160000@0x41c000000:uc memrsv=0x00002000@0x500000000:uc loglevel=3",
+    "extra_args": [
+      "-device", "ramfb"
+    ]
+  },
+  "boot": {
+    "model_id": "0x11030082",
+    "exception_policy": "fault_halt",
+    "firmware_fault_watchdog": true,
+    "sd_size_mb": 128,
+    "ramfb": true,
+    "memrsv": [
+      "memrsv=0x00020000@0x41d000000:uc",
+      "memrsv=0x00500000@0x41e100000:uc",
+      "memrsv=0x00160000@0x41c000000:uc",
+      "memrsv=0x00002000@0x500000000:uc"
+    ],
+    "profile_flags": {
+      "skip_setup": false,
+      "ramfb": true,
+      "sd_size_mb": 128,
+      "verbose_uart": false,
+      "use_mailbox_file": true
+    }
+  },
+  "input": {
+    "transport": ["fx30_mailbox", "app32_server", "fast_shm", "uart"],
+    "fx30_mailbox_file": "/tmp/fx30-key.request",
+    "dial_cw": "0x00000400",
+    "dial_ccw": "0xFFFFFC00",
+    "dial_release_event": false,
+    "shoot_switch_code": "0x201",
+    "shoot_switch_values": {
+      "still": 1,
+      "movie": 2,
+      "sq": 3
+    },
+    "keycodes": {
+      "SHUTTER_S1": "0x00a6",
+      "SHUTTER_HALF": "0x00a6",
+      "SHUTTER_S2": "0x00a7",
+      "SHUTTER_FULL": "0x00a7",
+      "MOVIE": "0x01f0",
+      "REC": "0x01f0",
+      "EXPOSURE_MODE": "0x71c7",
+      "MODE": "0x71c7",
+      "MENU": "0x7001",
+      "UP": "0x7002",
+      "DISP": "0x7002",
+      "DOWN": "0x7003",
+      "LEFT": "0x7004",
+      "RIGHT": "0x7005",
+      "ISO": "0x7005",
+      "ENTER": "0x7006",
+      "CENTER": "0x7006",
+      "PLAYBACK": "0x7007",
+      "DELETE": "0x7008",
+      "FN": "0x7095",
+      "C1": "0x7096",
+      "C2": "0x7097",
+      "C3": "0x7098",
+      "IRIS": "0x7099",
+      "WB": "0x709a",
+      "ZOOM_W": "0x70a0",
+      "ZOOM_T": "0x70a1"
+    },
+    "dials": ["front", "rear", "wheel"],
+    "dial_codes": {
+      "front": "0x10000012",
+      "wheel": "0x10000014",
+      "rear": "0x10000016"
+    }
+  },
+  "capture": {
+    "sources": ["qmp_screendump", "fast_shm", "hosd_container", "mmap", "qmp"],
+    "primary": "qmp_screendump",
+    "ramfb": true
+  },
+  "resources": [
+    {
+      "id": "qemu_bin",
+      "label": "QEMU AArch64 binary (qemu-system-aarch64)",
+      "kind": "binary",
+      "source": "external",
+      "required": true,
+      "rel_path": "build/qemu-system-aarch64",
+      "fallback_rel_paths": [
+        "qemu-system-aarch64",
+        "runtime/qemu/build/qemu-system-aarch64",
+        "work/qemu-src/build/qemu-system-aarch64"
+      ],
+      "override_key": "qemu_bin",
+      "env_var": "FX30_QEMU_BIN",
+      "hint": "Build chocotan/fx30-qemu or pass --qemu-bin / set FX30_QEMU_BIN"
+    },
+    {
+      "id": "kernel_img",
+      "label": "FX30 ARM64 Linux Kernel Image",
+      "kind": "file",
+      "source": "external",
+      "required": true,
+      "rel_path": "work/Image",
+      "fallback_rel_paths": [
+        "Image",
+        "runtime/Image",
+        "work/kbuild/arch/arm64/boot/Image"
+      ],
+      "override_key": "kernel_img",
+      "env_var": "FX30_KERNEL",
+      "hint": "Prepare kernel Image in fx30-qemu or pass --kernel / set FX30_KERNEL"
+    },
+    {
+      "id": "initrd",
+      "label": "FX30 Initramfs Image",
+      "kind": "file",
+      "source": "external",
+      "required": true,
+      "rel_path": "work/initramfs.cpio.gz",
+      "fallback_rel_paths": [
+        "initramfs.cpio.gz",
+        "work/initrd.img",
+        "runtime/initramfs.cpio.gz"
+      ],
+      "env_var": "FX30_INITRD",
+      "hint": "Prepare initramfs from official Sony ILME-FX30 FW 6.01 in fx30-qemu"
+    },
+    {
+      "id": "dtb",
+      "label": "Device Tree Blob (virt-packed.dtb)",
+      "kind": "file",
+      "source": "external",
+      "required": true,
+      "rel_path": "virt-packed.dtb",
+      "fallback_rel_paths": [
+        "work/virt-packed.dtb",
+        "runtime/virt-packed.dtb"
+      ],
+      "env_var": "FX30_DTB",
+      "hint": "Generate virt-packed.dtb in fx30-qemu"
+    },
+    {
+      "id": "firmware_path",
+      "label": "Official Sony ILME-FX30 FW 6.01 Package (BODYDATA.DAT)",
+      "kind": "file",
+      "source": "external",
+      "required": false,
+      "rel_path": "BODYDATA.DAT",
+      "fallback_rel_paths": ["firmware/BODYDATA.DAT"],
+      "override_key": "firmware_path",
+      "env_var": "FX30_FIRMWARE",
+      "hint": "Optional if initramfs is already staged; pass --firmware or bind via manage_resources"
+    },
+    {
+      "id": "overwrite_dir",
+      "label": "Upstream Guest Overwrite Directory",
+      "kind": "directory",
+      "source": "external",
+      "required": false,
+      "rel_path": "overwrite",
+      "hint": "Optional upstream overwrite/ files merged before boot"
+    },
+    {
+      "id": "dtc_bin",
+      "label": "Device Tree Compiler (dtc)",
+      "kind": "binary",
+      "source": "external",
+      "required": false,
+      "rel_path": "runtime/tools/dtc",
+      "fallback_rel_paths": ["tools/dtc"],
+      "hint": "Optional dtc binary; falls back to python libfdt, system dtc, or pure-Python FDT patcher"
+    },
+    {
+      "id": "harness_gen2_agent",
+      "label": "Gen2 Guest Agent (sim-gen2-agent)",
+      "kind": "artifact",
+      "source": "repo",
+      "required": false,
+      "rel_path": "work/bin/fx30/sim-gen2-agent",
+      "hint": "Optional: run `make build MODEL=fx30` to compile AArch64 Gen2 agent"
+    },
+    {
+      "id": "harness_gen2_preload",
+      "label": "Gen2 LD_PRELOAD Wrapper (libsim-gen2-preload.so)",
+      "kind": "artifact",
+      "source": "repo",
+      "required": false,
+      "rel_path": "work/bin/fx30/libsim-gen2-preload.so",
+      "hint": "Optional: run `make build MODEL=fx30` to compile AArch64 preload library"
+    },
+    {
+      "id": "harness_shd",
+      "label": "Guest Device RPC Daemon (sim-shd)",
+      "kind": "artifact",
+      "source": "repo",
+      "required": false,
+      "rel_path": "work/bin/fx30/sim-shd",
+      "hint": "Optional: run `make build MODEL=fx30` to compile AArch64 sim-shd"
+    },
+    {
+      "id": "host_morton_dec",
+      "label": "Host Fast Frame Decoder (libmorton_dec.so)",
+      "kind": "artifact",
+      "source": "repo",
+      "required": false,
+      "rel_path": "work/bin/libmorton_dec.so",
+      "hint": "Optional native accelerator (`make build`); pure-Python fallback active when absent"
+    }
+  ],
+  "body_file": "body.json",
+  "adapter_file": "adapter.py"
+}

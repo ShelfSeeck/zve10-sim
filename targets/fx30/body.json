@@ -1,0 +1,271 @@
+{
+  "silhouette": "fx-cinema-cage",
+  "badge": "FX30",
+  "top_photo": null,
+  "rear_photo": null,
+  "top_size": [1024, 584],
+  "rear_size": [1024, 543],
+  "lcd": {
+    "left": 14.00,
+    "top": 22.00,
+    "width": 52.00,
+    "height": 63.00,
+    "resolution": [640, 480]
+  },
+  "top_controls": [
+    {
+      "id": "power",
+      "type": "power_slide",
+      "shape": "pill",
+      "short_label": "ON/OFF",
+      "label": "电源 ON/OFF",
+      "title": "开机 / 关机",
+      "rect": { "left": 25.00, "top": 47.00, "width": 9.60, "height": 6.50 }
+    },
+    {
+      "id": "shoot-switch",
+      "type": "multi_switch",
+      "shape": "pill",
+      "short_label": "S/M/S&Q",
+      "label": "照片 / 视频 / S&Q 拨杆",
+      "title": "照片 / 视频 / S&Q 切换",
+      "positions": [
+        { "id": "still", "label": "照片", "value": 1 },
+        { "id": "movie", "label": "视频", "value": 2 },
+        { "id": "sq", "label": "S&Q", "value": 3 }
+      ],
+      "value": "movie",
+      "rect": { "left": 24.50, "top": 58.00, "width": 11.00, "height": 7.20 }
+    },
+    {
+      "id": "exp-mode",
+      "type": "momentary",
+      "shape": "circle",
+      "code": "0x71c7",
+      "shortcut": "x",
+      "short_label": "MODE",
+      "label": "MODE 曝光模式",
+      "title": "EXPOSURE_MODE (0x71c7 / X)",
+      "rect": { "left": 59.50, "top": 49.00, "width": 5.60, "height": 9.80 }
+    },
+    {
+      "id": "movie",
+      "type": "momentary",
+      "shape": "circle",
+      "code": "0x01f0",
+      "shortcut": "r",
+      "short_label": "REC",
+      "label": "REC 录像",
+      "title": "REC 录像 (R)",
+      "rect": { "left": 67.20, "top": 45.50, "width": 6.80, "height": 12.00 }
+    },
+    {
+      "id": "zoom-w",
+      "type": "momentary",
+      "shape": "pill",
+      "code": "0x70a0",
+      "shortcut": "w",
+      "short_label": "W",
+      "label": "W 广角",
+      "title": "W (按住)",
+      "rect": { "left": 71.00, "top": 34.00, "width": 4.20, "height": 7.60 }
+    },
+    {
+      "id": "top-shutter",
+      "type": "shutter",
+      "shape": "circle",
+      "s1_code": "0x00a6",
+      "s2_code": "0x00a7",
+      "shortcut": " ",
+      "short_label": "SHUTTER",
+      "label": "快门 S1 / Shift+点击 S2",
+      "title": "快门 S1 / Shift S2 (空格)",
+      "rect": { "left": 75.80, "top": 33.00, "width": 6.60, "height": 11.60 }
+    },
+    {
+      "id": "zoom-t",
+      "type": "momentary",
+      "shape": "pill",
+      "code": "0x70a1",
+      "shortcut": "t",
+      "short_label": "T",
+      "label": "T 长焦",
+      "title": "T (按住)",
+      "rect": { "left": 82.80, "top": 34.00, "width": 4.20, "height": 7.60 }
+    },
+    {
+      "id": "front-dial",
+      "type": "dial",
+      "mode": "linear",
+      "target": "front",
+      "shortcuts": { "dec": "[", "inc": "]" },
+      "short_label": "FRONT",
+      "label": "前拨盘",
+      "title": "前拨盘 (滚轮 / 点击左右)",
+      "rect": { "left": 76.20, "top": 47.50, "width": 9.80, "height": 11.50 }
+    },
+    {
+      "id": "c1",
+      "type": "momentary",
+      "shape": "circle",
+      "code": "0x7096",
+      "shortcut": "c",
+      "short_label": "ISO",
+      "label": "ISO / C1",
+      "title": "ISO / C1 (C)",
+      "rect": { "left": 59.50, "top": 64.50, "width": 5.40, "height": 9.50 }
+    },
+    {
+      "id": "rear-dial",
+      "type": "dial",
+      "mode": "linear",
+      "target": "rear",
+      "shortcuts": { "dec": "-", "inc": "=" },
+      "short_label": "REAR",
+      "label": "后拨盘",
+      "title": "后拨盘 (滚轮 / 点击左右)",
+      "rect": { "left": 68.50, "top": 64.50, "width": 9.80, "height": 14.50 }
+    },
+    {
+      "id": "wb",
+      "type": "momentary",
+      "shape": "circle",
+      "code": "0x709a",
+      "short_label": "WB",
+      "label": "WB / C2",
+      "title": "WB / C2",
+      "rect": { "left": 80.50, "top": 64.50, "width": 5.40, "height": 9.50 }
+    }
+  ],
+  "rear_controls": [
+    {
+      "id": "menu",
+      "type": "momentary",
+      "shape": "circle",
+      "code": "0x7001",
+      "shortcut": "m",
+      "short_label": "MENU",
+      "label": "MENU",
+      "title": "MENU (M)",
+      "rect": { "left": 70.50, "top": 14.00, "width": 5.60, "height": 10.50 }
+    },
+    {
+      "id": "iris",
+      "type": "momentary",
+      "shape": "circle",
+      "code": "0x7099",
+      "short_label": "IRIS",
+      "label": "IRIS 光圈",
+      "title": "IRIS 光圈",
+      "rect": { "left": 81.50, "top": 14.00, "width": 5.60, "height": 10.50 }
+    },
+    {
+      "id": "fn",
+      "type": "momentary",
+      "shape": "circle",
+      "code": "0x7095",
+      "shortcut": "f",
+      "short_label": "Fn",
+      "label": "Fn",
+      "title": "Fn (F)",
+      "rect": { "left": 70.50, "top": 30.50, "width": 5.60, "height": 10.50 }
+    },
+    {
+      "id": "c3",
+      "type": "momentary",
+      "shape": "circle",
+      "code": "0x7098",
+      "short_label": "C3",
+      "label": "C3 / FOCUS",
+      "title": "C3 / FOCUS",
+      "rect": { "left": 81.50, "top": 30.50, "width": 5.60, "height": 10.50 }
+    },
+    {
+      "id": "wheel",
+      "type": "dial",
+      "mode": "radial",
+      "target": "wheel",
+      "shortcuts": { "dec": "q", "inc": "e" },
+      "short_label": "",
+      "label": "控制拨轮",
+      "title": "控制拨轮 (滚轮 / 绕圈滑动)",
+      "rect": { "left": 73.50, "top": 46.50, "width": 14.50, "height": 27.30 }
+    },
+    {
+      "id": "up",
+      "type": "momentary",
+      "shape": "dpad",
+      "code": "0x7002",
+      "shortcut": "ArrowUp",
+      "short_label": "DISP",
+      "label": "上 / DISP",
+      "title": "上 / DISP",
+      "rect": { "left": 78.00, "top": 46.90, "width": 5.50, "height": 7.20 }
+    },
+    {
+      "id": "down",
+      "type": "momentary",
+      "shape": "dpad",
+      "code": "0x7003",
+      "shortcut": "ArrowDown",
+      "short_label": "▼",
+      "label": "下",
+      "title": "下",
+      "rect": { "left": 78.00, "top": 66.00, "width": 5.50, "height": 7.20 }
+    },
+    {
+      "id": "left",
+      "type": "momentary",
+      "shape": "dpad",
+      "code": "0x7004",
+      "shortcut": "ArrowLeft",
+      "short_label": "◀",
+      "label": "左",
+      "title": "左",
+      "rect": { "left": 73.80, "top": 54.90, "width": 3.80, "height": 10.30 }
+    },
+    {
+      "id": "right",
+      "type": "momentary",
+      "shape": "dpad",
+      "code": "0x7005",
+      "shortcut": "ArrowRight",
+      "short_label": "ISO",
+      "label": "右 / ISO",
+      "title": "右 / ISO",
+      "rect": { "left": 83.90, "top": 54.90, "width": 3.80, "height": 10.30 }
+    },
+    {
+      "id": "center",
+      "type": "momentary",
+      "shape": "circle",
+      "code": "0x7006",
+      "shortcut": "Enter",
+      "short_label": "OK",
+      "label": "确定",
+      "title": "确定 (Enter)",
+      "rect": { "left": 77.80, "top": 54.50, "width": 5.90, "height": 11.10 }
+    },
+    {
+      "id": "playback",
+      "type": "momentary",
+      "shape": "circle",
+      "code": "0x7007",
+      "shortcut": "p",
+      "short_label": "PLAY",
+      "label": "回放",
+      "title": "回放 (P)",
+      "rect": { "left": 70.50, "top": 79.00, "width": 5.60, "height": 10.50 }
+    },
+    {
+      "id": "delete",
+      "type": "momentary",
+      "shape": "circle",
+      "code": "0x7008",
+      "short_label": "DEL",
+      "label": "删除",
+      "title": "删除",
+      "rect": { "left": 81.50, "top": 79.00, "width": 5.60, "height": 10.50 }
+    }
+  ]
+}
