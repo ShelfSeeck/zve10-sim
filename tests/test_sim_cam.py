@@ -28,6 +28,12 @@ class _MockState:
         self.last_sh: list[dict] = []
         self.reboot_count = 0
         self.force_http_error: tuple[int, str] | None = None
+        self.state_extra: dict = {}
+        self.targets: list[dict] = [
+            {"id": "zve10", "name": "Sony ZV-E10", "model_code": "ILCE-ZV-E10"},
+            {"id": "a7m4", "name": "Sony A7 IV", "model_code": "ILCE-7M4"},
+        ]
+        self.last_doctor_query: str = ""
 
 
 def _make_handler(state: _MockState):
@@ -50,7 +56,15 @@ def _make_handler(state: _MockState):
                 return
             if self.path == "/api/state":
                 state.wait_polls += 1
-                self._send_json(HTTPStatus.OK, {"powered": state.powered, "ready": state.ready})
+                payload = {"powered": state.powered, "ready": state.ready, **state.state_extra}
+                self._send_json(HTTPStatus.OK, payload)
+                return
+            if self.path == "/api/targets":
+                self._send_json(HTTPStatus.OK, {"ok": True, "active": state.state_extra.get("model", "zve10"), "targets": state.targets})
+                return
+            if self.path.startswith("/api/doctor"):
+                state.last_doctor_query = self.path
+                self._send_json(HTTPStatus.OK, {"ok": True, "summary": {"total": len(state.targets), "ready": 1, "missing_external": 1}, "query": self.path})
                 return
             self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "not found"})
 
@@ -223,6 +237,65 @@ class SimCamTests(unittest.TestCase):
             self.assertEqual(mod._infer_upload_mode(Path("notes.txt"), b"hello"), "0644")
         finally:
             mod.os.name = orig_name
+
+    def test_sim_url_precedence_and_ambient_proxy_ignored(self) -> None:
+        other_srv = ThreadingHTTPServer(("127.0.0.1", 0), _make_handler(self.state))
+        other_port = other_srv.server_address[1]
+        other_th = threading.Thread(target=other_srv.serve_forever, daemon=True)
+        other_th.start()
+        try:
+            self.state.state_extra = {"model": "a7c", "model_code": "ILCE-7C", "firmware": "2.03"}
+            env = {
+                **os.environ,
+                "ZVE10_SIM_URL": "http://127.0.0.1:9",
+                "SIM_URL": f"http://127.0.0.1:{other_port}",
+                "HTTP_PROXY": "http://127.0.0.1:9",
+                "ALL_PROXY": "socks5://127.0.0.1:9",
+            }
+            r = subprocess.run(
+                [sys.executable, str(SIM_CAM), "info"],
+                env=env,
+                text=True,
+                capture_output=True,
+                timeout=10,
+            )
+            self.assertEqual(r.returncode, 0, r.stderr)
+            info = json.loads(r.stdout)
+            self.assertEqual(info["model"], "ILCE-7C")
+            self.assertEqual(info["target_id"], "a7c")
+        finally:
+            other_srv.shutdown()
+            other_srv.server_close()
+
+    def test_multi_model_info_models_and_doctor(self) -> None:
+        self.state.state_extra = {
+            "model": "a7m4",
+            "model_code": "ILCE-7M4",
+            "firmware": "6.02",
+            "generation": "gen2_bionz_xr",
+            "soc": "CXD90057",
+            "arch": "aarch64",
+        }
+        r_info = self._run("info")
+        self.assertEqual(r_info.returncode, 0, r_info.stderr)
+        info = json.loads(r_info.stdout)
+        self.assertEqual(info["model"], "ILCE-7M4")
+        self.assertEqual(info["target_id"], "a7m4")
+        self.assertEqual(info["firmware"], "6.02")
+        self.assertEqual(info["generation"], "gen2_bionz_xr")
+
+        r_models = self._run("models")
+        self.assertEqual(r_models.returncode, 0, r_models.stderr)
+        models = json.loads(r_models.stdout)
+        self.assertTrue(models["ok"])
+        self.assertEqual(models["active"], "a7m4")
+        self.assertEqual([t["id"] for t in models["targets"]], ["zve10", "a7m4"])
+
+        r_doc = self._run("doctor", "--model", "a7m4")
+        self.assertEqual(r_doc.returncode, 0, r_doc.stderr)
+        doc = json.loads(r_doc.stdout)
+        self.assertTrue(doc["ok"])
+        self.assertEqual(self.state.last_doctor_query, "/api/doctor?model=a7m4")
 
 
 if __name__ == "__main__":

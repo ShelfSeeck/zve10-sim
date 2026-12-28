@@ -7,16 +7,15 @@
 `zve10-sim` 在四个层次间保持清晰的无环依赖边界：
 
 - **宿主机编排层（`simcore/`）**：
-  - `SimFacade`（`facade.py`）作为外观门面，协调 `QemuProcess`、`QmpClient`、`StorageManager`、`FramePipeline`、`SerialBus`、`DeviceRpc` 与 `InputBridge`。
+  - `SimFacade`（`facade.py`）协调 `TargetRegistry`、`ResourceManager`、三代适配器（`Gen1AstraAdapter`、`Gen2BionzXrAdapter`、`Gen3BionzXr2Adapter`）、`QemuProcess`、`QmpClient`、`StorageManager`、`FramePipeline`、`SerialBus`、`DeviceRpc` 与 `InputBridge`。
   - 生命周期采用两套独立序号：`self._op_seq` 守卫排队中的用户请求（`reload`、`reboot`、`factory_reset`、`power_off`），`self._gen` 专注标识 QEMU 与串口实例代次，避免在途重启误吞新请求。
-  - `FramePipeline`（`capture.py`）采用策略回退链：零拷贝 `MmapFrameSource`（`/dev/shm/zve10_sim_ram.bin`）→ `QmpPhysFrameSource` → `QmpPagesFrameSource`。
-  - `StorageManager`（`storage.py`）统一负责宿主机持久化目录（`work/nand/{setting,log,sd}`）、`put` 双写（`sync_file_to_nand`）以及关机/重启前的两阶段客体 tar 同步（`sync_from_guest`）。
+  - `FramePipeline`（`capture.py`）采用策略回退链：`MmapFrameSource` / `FastShmFrameSource` / `HosdContainerSource` → `QmpPhysFrameSource` → `QmpPagesFrameSource` → `QmpScreendumpSource`。
+  - `StorageManager`（`storage.py`）负责宿主机持久化目录（`zve10` 为 `work/nand/`，其余机型隔离在 `work/models/<id>/nand/`）、`put` 双写与关机前两阶段客体 tar 同步。
 - **客体机底座（`c-harness/`）**：
-  - 单翻译单元模块头文件（`sim_wire.h` → `sim_b64.h` → `cam_sim.h` → `sim_input.h` → `sim_device_rpc.h` → `sim_capture.h` → `sim_transport.h`）编译为 `libuiobserve-sim.so`。
-  - 独立守护进程 `sim_shd.c` → `/usr/bin/sim-shd`。
-  - 宿主机 C 加速库 `morton_dec.c` → `libmorton_dec.so`（RGBA4444 Morton 解码、FNV-1a 去重哈希与零分配 RGB24 合成）。
+  - 按世代分目录维护：`common/`（`sim_wire.h`、`sim_b64.h`、`sim_device_rpc.h`、`sim_shd.c`、`frame_dec.c`）、`gen1_astra/`、`gen2_bionz_xr/`、`gen3_bionz_xr2/`，以及宿主机 ASan+UBSan 测试 `tests/test_c_harness.c`。
+  - 宿主机 C 加速库 `common/frame_dec.c` → `libmorton_dec.so`（RGBA4444 Morton 解码、FNV-1a 去重哈希与零分配 RGB24 合成）。
 - **网页控制台（`web/`）**：
-  - 零构建原生 ES 模块：`js/api.js`、`js/hardware_controls.js`（可复用硬件输入框架）、`js/input.js`（ZV-E10 声明式机身绑定）、`js/monitor.js`（状态轮询与流自愈）及 `app.js`。
+  - 零构建原生 ES 模块：`js/api.js`、`js/hardware_controls.js`、`js/body_renderer.js`、`js/camera_svg.js`、`js/input.js`、`js/monitor.js` 及 `app.js`。
 - **外部 CLI 适配器（`bin/sim-cam.py`）**：
   - 零第三方依赖单文件工具，基于 `SimHttpClient` 与表驱动命令分发实现 `camtool` 接口。
 
@@ -40,8 +39,8 @@
 
 | 改动模块 | 编译 / 检查命令 | 验证方式 |
 |---|---|---|
-| `c-harness/*` | `make build`（自动运行 `make -C c-harness` 与 `verify_arm_abi.py`） | 确认 0 warning 且 3 个 ARM 产物全为 `ABI OK`；修改独立 C 工具（如 `sim_shd.c`、`sim_b64.h`）建议顺手跑宿主机 ASan+UBSan；合并前跑 `make test-e2e`。 |
-| `simcore/*`、`scripts/*`、`bin/sim-cam.py` | 无需编译 | 运行 `make test`（覆盖 `py_compile`、`tests/test_simcore.py` 与 `tests/test_sim_cam.py`）。 |
+| `c-harness/*` | `make build [MODEL=<id>]` + `make test-c` | 确认 0 warning 且产物 `ABI OK`；`make test-c` 运行宿主机 ASan+UBSan 测试（`tests/test_c_harness.c`）。 |
+| `simcore/*`、`scripts/*`、`bin/sim-cam.py`、`targets/*` | 无需编译 | 运行 `make test`（串联 `test-c`、`py_compile`、`test_simcore.py`、`test_sim_cam.py`、`test_targets.py`、`test_resources.py`）。 |
 | `web/*` | 无需构建（直接刷新浏览器） | 运行 `make test`（已自动串联 `node --check web/app.js web/js/*.js` 与 `node tests/test_web_input.mjs`）。 |
 | 提交前总检 | `make build && make test` | 涉及 C 底座、打包脚本、存储或启动路径改动时，再跑一遍 `make test-e2e`。 |
 

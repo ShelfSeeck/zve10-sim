@@ -18,6 +18,11 @@ Open `http://127.0.0.1:8750` in a browser. The camera boots in ~20 seconds.
 
 | Flag | Default | Description |
 |---|---|---|
+| `--model` | `zve10` | Target model ID or alias (`zve10`, `a7m3`, `a7c`, `a7m4`, `fx30`, `a7c2`, `a7cr`, `a7m5`). |
+| `--target-dir` | none | Extra external target pack search directory (repeatable). |
+| `--upstream-dir` / `--qemu-bin` / `--kernel` / `--firmware` | none | Override external upstream repo or binary/firmware paths. |
+| `--cmos-image` | none | Optional initial custom CMOS image path (Gen2 targets). |
+| `--strict-preflight` | off | Exit non-zero if required external resources are missing. |
 | `--host` / `--port` | `127.0.0.1` / `8750` | HTTP & MJPEG bind address (non-loopback prints a security warning). |
 | `--lang` | `cn` | Firmware menu language: `cn` or `jp`. |
 | `--scene` | `scenic` | Live-view backdrop: `scenic`, `studio`, `highkey`, `raw_black`. |
@@ -57,7 +62,7 @@ The bottom strip provides quick simulation controls: backdrop (`实景/色卡/�
 
 ## 3. External Plugin Lifecycle (Native `bootin.elf` Flow)
 
-`bin/sim-cam.py` implements the standard `camtool` (`cam.py`) CLI and `rpc` JSON-line protocol against `http://127.0.0.1:8750` (override with `ZVE10_SIM_URL`). Any external deployment tool supporting `--cam-py` works unmodified.
+`bin/sim-cam.py` implements the standard `camtool` (`cam.py`) CLI and `rpc` JSON-line protocol against `http://127.0.0.1:8750` (override with `SIM_URL`, falling back to `ZVE10_SIM_URL`). Any external deployment tool supporting `--cam-py` works unmodified.
 
 ```bash
 # 1. Wait until booted and inspect device
@@ -88,9 +93,9 @@ The bottom strip provides quick simulation controls: backdrop (`实景/色卡/�
 
 ## 4. `bin/sim-cam.py` & HTTP API Quick Reference
 
-- **`bin/sim-cam.py` subcommands**: `sh [-t <sec>] <cmd>`, `put <local> <remote>`, `get <remote> [local]`, `cat`, `ls`, `rm`, `ps`, `dmesg`, `info`, `wait [timeout]`, `reboot`, `rpc`.
-- **HTTP `GET` routes**: `/api/state`, `/api/logs`, `/api/frame.jpg`, `/api/frame.png` (`?raw=1` for transparent RGBA overlay), `/api/stream` (MJPEG).
-- **HTTP `POST` routes**: `/api/power`, `/api/key`, `/api/dial`, `/api/touch`, `/api/sim`, `/api/reload`, `/api/screenshot`, `/api/device/{sh,put,get,reboot,factory_reset}`.
+- **`bin/sim-cam.py` subcommands**: `sh [-t <sec>] <cmd>`, `put <local> <remote>`, `get <remote> [local]`, `cat`, `ls`, `rm`, `ps`, `dmesg`, `info`, `models`, `doctor [--model <id>]`, `wait [timeout]`, `reboot`, `rpc`.
+- **HTTP `GET` routes**: `/api/state`, `/api/logs`, `/api/targets`, `/api/target/schema`, `/api/doctor`, `/api/frame.jpg`, `/api/frame.png` (`?raw=1` for transparent RGBA overlay), `/api/stream` (MJPEG).
+- **HTTP `POST` routes**: `/api/power`, `/api/key`, `/api/dial`, `/api/touch`, `/api/sim`, `/api/reload`, `/api/target/switch`, `/api/mode`, `/api/sd`, `/api/cmos`, `/api/screenshot`, `/api/device/{sh,put,get,reboot,factory_reset}`.
 
 ## 5. Hardware Fidelity Boundaries (What Is Real vs. Stubbed)
 

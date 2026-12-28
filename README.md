@@ -1,14 +1,15 @@
-# ZV-E10 Virtual Camera Simulator (`zve10-sim`)
+# Sony Virtual Camera Simulator (`zve10-sim`)
 
 English | [简体中文](README.zh-CN.md)
 
-Run real Sony ZV-E10 (Mark I, FW 2.03) firmware in QEMU as an interactive virtual camera testbed—with a physical-button web console, persistent storage, and a `camtool`-compatible CLI.
+Run real Sony camera firmware in QEMU as an interactive virtual camera testbed—with a physical-body web console, persistent storage, and a `camtool`-compatible CLI across **8 Sony models** (`zve10`, `a7m3`, `a7c`, `a7m4`, `fx30`, `a7c2`, `a7cr`, `a7m5`).
 
 ## What You Can Do
 
-- **Test plugins safely**: Run stock FW 2.03 on PC to verify ARMv7 `.so` UI, menus, and hooks without hardware.
-- **Operate a virtual body**: Click, hold, or slide buttons, dials, zoom, power, and touchscreen in your browser.
-- **Keep state across reboots**: Deploy via native `preload` and retain settings after power cycles.
+- **Test plugins safely**: Run stock firmware on PC to verify `.so` UI, menus, and hooks without hardware.
+- **Switch camera generations**: Support Gen1 Astra (ARMv7), Gen2 BIONZ XR (AArch64), and Gen3 BIONZ XR2 (AArch64) via detachable target packs in `targets/`.
+- **Operate a virtual body**: Click, hold, or slide buttons, dials, zoom, mode dial, power, and touchscreen in your browser.
+- **Keep state across reboots**: Deploy via native `preload` and retain `/setting`, `/log`, and virtual SD contents after power cycles.
 - **Automate with existing tools**: Control the camera via `bin/sim-cam.py` (`camtool`-compatible) or HTTP APIs.
 
 > Faithful to Sony's firmware software stack and UI/input flow; physical CMOS imaging and real photo/video capture are stubbed ([details](docs/usage.md#5-hardware-fidelity-boundaries-what-is-real-vs-stubbed)).
@@ -16,33 +17,35 @@ Run real Sony ZV-E10 (Mark I, FW 2.03) firmware in QEMU as an interactive virtua
 ## Architecture
 
 ```text
-  External Plugins / Tools  ──(bin/sim-cam.py, preload, SD)──▶  zve10-sim (HIL Testbed)
+  External Plugins / Tools  ──(bin/sim-cam.py, preload, SD)──▶  simcore + targets/ (HIL Testbed)
                                                                        │
                                                  (QEMU machine / kernel / stock firmware)
                                                                        ▼
-                                                         third_party/zve10-qemu (submodule)
+                                                        external/upstreams/ or third_party/
 ```
 
 | Module | Role |
 |---|---|
-| `third_party/zve10-qemu` | Pinned upstream QEMU machine, Linux 3.0.27 kernel, and FW 2.03 base (git submodule; `work/` git-ignored). |
-| `simcore/` | Host orchestrator, zero-copy mmap/QMP capture, host-backed persistence, and HTTP/MJPEG API. |
-| `c-harness/` | ARMv7 `im.elf` `LD_PRELOAD` observer/IPC stubs, standalone `sim-shd`, and host `libmorton_dec.so`. |
-| `web/` | Zero-build ESM real-body console (`js/hardware_controls.js`, `input.js`, `monitor.js`). |
-| `bin/sim-cam.py` | Zero-dependency `camtool` (`cam.py`) CLI & `rpc` adapter (Linux & Windows). |
+| `targets/` | Detachable per-model packs (`manifest.json`, `body.json`, `adapter.py`, `harness/`). |
+| `simcore/` | Host orchestrator, `TargetRegistry`, 7-tier `ResourceManager`, capture pipeline, and HTTP/MJPEG API. |
+| `c-harness/` | Guest `LD_PRELOAD` / agent bridges (`common/`, `gen1_astra/`, `gen2_bionz_xr/`, `gen3_bionz_xr2/`) and host `libmorton_dec.so`. |
+| `web/` | Zero-build ESM real-body console with dynamic `body_renderer.js` and `camera_svg.js`. |
+| `bin/sim-cam.py` | Zero-dependency `camtool` (`cam.py`) CLI & `rpc` adapter (`SIM_URL` / `ZVE10_SIM_URL`). |
 
 ## Quick Start
 
-> Supports Linux x86_64 and **Windows 10/11 (WSL2)**. First-time setup requires building `third_party/zve10-qemu/work/` once—see [Setup Guide](docs/setup.md).
+> Supports Linux x86_64 and **Windows 10/11 (WSL2)**. First-time setup requires building an upstream QEMU/firmware base once—see [Setup Guide](docs/setup.md).
 
 ```bash
 git clone --recursive https://github.com/ShelfSeeck/zve10-sim.git
 cd zve10-sim
 make build sdcard
-python3 sim.py --lang cn --scene scenic --port 8750   # http://127.0.0.1:8750
+python3 sim.py models                                 # List discovered targets & readiness
+python3 sim.py doctor                                 # Inspect repo vs external resources
+python3 sim.py --model zve10 --lang cn --port 8750    # http://127.0.0.1:8750
 ```
 
-Tests: `make test` (Python + JS unit tests) · `make test-e2e` (full QEMU regression).
+Tests: `make test` (C ASan+UBSan + Python + JS unit tests) · `make test-e2e MODEL=zve10` (full QEMU regression).
 
 ## Documentation
 
@@ -50,10 +53,10 @@ Tests: `make test` (Python + JS unit tests) · `make test-e2e` (full QEMU regres
 |---|---|---|
 | Setup, Build Matrix & Windows (WSL2) | [docs/setup.md](docs/setup.md) | [docs/setup.zh-CN.md](docs/setup.zh-CN.md) |
 | Usage, Console, Plugin Flow & Fidelity | [docs/usage.md](docs/usage.md) | [docs/usage.zh-CN.md](docs/usage.zh-CN.md) |
+| Multi-Camera Targets & External Resources | [docs/targets.md](docs/targets.md) | [docs/targets.zh-CN.md](docs/targets.zh-CN.md) |
 | Architecture, Injection & Development | [docs/development.md](docs/development.md) | [docs/development.zh-CN.md](docs/development.zh-CN.md) |
 
-## Acknowledgments, Vision & License
+## Acknowledgments & License
 
-- **Acknowledgments**: Built upon [`chocotan/zve10-qemu`](https://github.com/chocotan/zve10-qemu) (QEMU machine, kernel, firmware extraction, and initial UI rasterization), and inspired by `fwtool.py`, `camtool` / PMCA tooling, and the Sony camera community.
-- **Vision**: Make coding and vibe coding for Sony camera plugins faster and safer without constant hardware plugging. Today only **ZV-E10 (Mark I, FW 2.03)** is supported; core host, console, and CLI layers stay generic so additional Sony models may be supported in the future *(aspirational, not yet implemented)*.
+- **Acknowledgments**: Built upon [`chocotan/zve10-qemu`](https://github.com/chocotan/zve10-qemu) and the `chocotan/*-qemu` family (QEMU machines, kernels, firmware extraction, and initial UI rasterization), and inspired by `fwtool.py`, `camtool` / PMCA tooling, and the Sony camera community.
 - **License**: [MIT License](LICENSE). Derived `c-harness/` notices and upstream licenses are listed in [THIRD-PARTY.md](THIRD-PARTY.md); official Sony firmware is user-supplied and excluded from Git.

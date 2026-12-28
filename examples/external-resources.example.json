@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "targets": {
+    "zve10": {
+      "upstream_dir": "/path/to/zve10-qemu"
+    },
+    "a7m4": {
+      "upstream_dir": "/path/to/a7m4-qemu",
+      "qemu_bin": "/path/to/a7m4-qemu/build/qemu-system-aarch64",
+      "kernel_img": "/path/to/a7m4-qemu/work/Image"
+    }
+  },
+  "upstreams": {
+    "a7c2-qemu": "/path/to/a7c2-qemu"
+  }
+}

@@ -11,7 +11,7 @@ Everything falls into three clear tiers:
 | Tier | Artifacts | Frequency | Compiler / Tool |
 |---|---|---|---|
 | **Upstream Base** (`third_party/zve10-qemu/work/`) | `qemu-system-arm`, Linux 3.0.27 `Image`, `dma330_stub.ko`, unpacked FW 2.03 (`initramfs-ui/`, `setting/`, `libIMDB.so`, `fakeroot.state`) | **Once per machine** (~5.6 GB on disk, git-ignored) | Host GCC + Ninja/Meson + ARM kernel toolchain + official FW 2.03 DMG |
-| **Simulator C Harness** (`work/bin/` via `make build`) | `libuiobserve-sim.so`, `libsim-temp-stub.so`, `sim-shd` (ARMv7); `libmorton_dec.so` (Host) | **~2 seconds** whenever `c-harness/` changes | ARMv7 soft-float GCC (GLIBC `<= 2.11.2`) + Host GCC |
+| **Simulator C Harness** (`work/bin/` or `work/bin/<model>/` via `make build [MODEL=<id>]`) | `libuiobserve-sim.so`, `libsim-temp-stub.so`, `sim-shd` (Gen1 ARMv7) or `sim-gen2-agent`/`libsim-gen2-preload.so`/`sim-gen3-agent` (Gen2/Gen3 AArch64); `libmorton_dec.so` (Host) | **~2 seconds** whenever `c-harness/` changes | `ARM_CC` (GLIBC `<= 2.11.2`) / `AARCH64_CC` (GLIBC `<= 2.17`) + Host GCC |
 | **No Compilation** | `simcore/`, `scripts/`, `bin/sim-cam.py`, `sim.py`, `web/`, `work/sd_card.img` | Never compiled | Python 3 + Pillow + `pyelftools`, Node.js (tests only), `make sdcard` |
 
 ## 2. Host Prerequisites
@@ -70,13 +70,9 @@ cd ../..
 
 #### Path Resolution Priority
 
-`simcore/config.py`, `scripts/`, and `c-harness/Makefile` locate `zve10-qemu` in this order:
+`simcore/resources.py` resolves external upstreams across 7 priority tiers (explicit overrides → `<ID_UPPER>_QEMU_DIR` → `external/resources.json` → `SIM_UPSTREAMS_DIR/<repo>` → `external/upstreams/<repo>` → `third_party/<repo>` → `../<repo>`). See [Multi-Camera Targets & External Resources](targets.md) and [examples/external-resources.example.json](../examples/external-resources.example.json).
 
-1. `ZVE10_QEMU_DIR` environment variable (if explicitly set).
-2. `<repo>/third_party/zve10-qemu` (default submodule path).
-3. `<repo>/../zve10-qemu` (legacy sibling fallback).
-
-You can also override `ZVE10_QEMU_BIN` and `ZVE10_KERNEL` directly if needed.
+You can also override `ZVE10_QEMU_BIN` and `ZVE10_KERNEL` (or pass `--qemu-bin`, `--kernel`, `--firmware`) directly if needed.
 
 ### Step 3: Build `zve10-sim` C Harness & Virtual SD Image
 
@@ -98,8 +94,10 @@ Expected output includes `ABI OK` for all three ARM guest binaries:
 ### Step 4: Verify Installation
 
 ```bash
-make test      # Host Python + JS unit tests (no QEMU required)
-make test-e2e  # Boots real QEMU, verifies MENU, power OFF/ON, and persistence
+make test      # Host C (ASan+UBSan) + Python + JS unit tests (no QEMU required)
+make models    # List discovered camera targets and preflight readiness
+make doctor    # Inspect repo vs external resource readiness
+make test-e2e MODEL=zve10  # Boots real QEMU, verifies MENU, power OFF/ON, and persistence
 ```
 
 Once `make test-e2e` prints `E2E_VERIFY_PASS`, proceed to [Usage Guide](usage.md).

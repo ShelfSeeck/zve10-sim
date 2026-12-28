@@ -11,7 +11,7 @@
 | 层级 | 产物 | 编译频率 | 编译器 / 工具 |
 |---|---|---|---|
 | **上游基座**（`third_party/zve10-qemu/work/`） | `qemu-system-arm`、Linux 3.0.27 内核 `Image`、`dma330_stub.ko`、解包原厂 FW 2.03（`initramfs-ui/`、`setting/`、`libIMDB.so`、`fakeroot.state`） | **每台机器仅一次**（约 5.6 GB，被 git 忽略） | 宿主机 GCC + Ninja/Meson + ARM 内核工具链 + 官方 2.03 固件包 |
-| **本项目 C 底座**（`work/bin/`，`make build`） | `libuiobserve-sim.so`、`libsim-temp-stub.so`、`sim-shd`（ARMv7）；`libmorton_dec.so`（宿主机） | **约 2 秒**（仅修改 `c-harness/` 后重编） | ARMv7 软浮点 GCC（GLIBC `<= 2.11.2`）+ 宿主机 GCC |
+| **本项目 C 底座**（`work/bin/` 或 `work/bin/<model>/`，`make build [MODEL=<id>]`） | `libuiobserve-sim.so`、`libsim-temp-stub.so`、`sim-shd`（Gen1 ARMv7）或 `sim-gen2-agent`/`libsim-gen2-preload.so`/`sim-gen3-agent`（Gen2/Gen3 AArch64）；`libmorton_dec.so`（宿主机） | **约 2 秒**（仅修改 `c-harness/` 后重编） | `ARM_CC`（GLIBC `<= 2.11.2`）/ `AARCH64_CC`（GLIBC `<= 2.17`）+ 宿主机 GCC |
 | **完全免编译** | `simcore/`、`scripts/`、`bin/sim-cam.py`、`sim.py`、`web/`、`work/sd_card.img` | 无需编译 | Python 3 + Pillow + `pyelftools`、Node.js（仅跑前端单测）、`make sdcard` |
 
 ## 2. 宿主机依赖与工具链
@@ -70,13 +70,9 @@ cd ../..
 
 #### 路径自动解析顺序
 
-`simcore/config.py`、`scripts/` 与 `c-harness/Makefile` 按以下优先级自动定位 `zve10-qemu`：
+`simcore/resources.py` 按 7 级优先级解析外部上游仓库（显式覆盖 → `<ID_UPPER>_QEMU_DIR` → `external/resources.json` → `SIM_UPSTREAMS_DIR/<repo>` → `external/upstreams/<repo>` → `third_party/<repo>` → `../<repo>`），详见[多机型目标包与外部资源管理](targets.zh-CN.md)与 [examples/external-resources.example.json](../examples/external-resources.example.json)。
 
-1. 环境变量 `ZVE10_QEMU_DIR`（若显式设置）。
-2. `<仓库根>/third_party/zve10-qemu`（默认 submodule 目录）。
-3. `<仓库根>/../zve10-qemu`（旧旁路目录回退）。
-
-如需单独指定内核或 QEMU 路径，也可设置 `ZVE10_QEMU_BIN` 与 `ZVE10_KERNEL`。
+如需单独指定内核或 QEMU 路径，也可设置 `ZVE10_QEMU_BIN` 与 `ZVE10_KERNEL`（或传入 `--qemu-bin`、`--kernel`、`--firmware`）。
 
 ### 第 3 步：编译本项目 C 底座与虚拟 SD 卡镜像
 
@@ -98,8 +94,10 @@ make build sdcard
 ### 第 4 步：验证环境就绪
 
 ```bash
-make test      # 宿主机 Python + JS 单元测试（无需启动 QEMU）
-make test-e2e  # 拉起真实 QEMU 验证开机、MENU、开关机与持久化
+make test      # 宿主机 C (ASan+UBSan) + Python + JS 单元测试（无需启动 QEMU）
+make models    # 列出已发现机型与预检就绪状态
+make doctor    # 检查仓库与外部资源完整性
+make test-e2e MODEL=zve10  # 拉起真实 QEMU 验证开机、MENU、开关机与持久化
 ```
 
 看到 `E2E_VERIFY_PASS` 即表示整套环境可用，日常操作请继续阅读 [使用流程指南](usage.zh-CN.md)。

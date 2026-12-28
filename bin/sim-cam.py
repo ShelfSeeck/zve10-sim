@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Simulated Sony ZV-E10 camtool/cam.py interface talking to zve10-sim HTTP device API."""
+"""Simulated Sony camera camtool/cam.py interface talking to the simulator HTTP device API."""
 from __future__ import annotations
 
 import base64
@@ -13,18 +13,28 @@ import sys
 import time
 from typing import Callable
 import urllib.error
+import urllib.parse
 import urllib.request
 
 
 def sim_url() -> str:
-    return os.environ.get("ZVE10_SIM_URL", "http://127.0.0.1:8750").rstrip("/")
+    return (os.environ.get("SIM_URL") or os.environ.get("ZVE10_SIM_URL") or "http://127.0.0.1:8750").rstrip("/")
+
+
+def _is_loopback_url(url: str) -> bool:
+    host = (urllib.parse.urlparse(url).hostname or "").lower()
+    return host in ("127.0.0.1", "localhost", "::1")
 
 
 class SimHttpClient:
-    """Zero-dependency HTTP adapter for the zve10-sim device API."""
+    """Zero-dependency HTTP adapter for the Sony simulator device API."""
 
     def __init__(self, base_url: str | None = None) -> None:
         self.base_url = (base_url or sim_url()).rstrip("/")
+        if _is_loopback_url(self.base_url):
+            self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        else:
+            self._opener = urllib.request.build_opener()
 
     def _request(
         self,
@@ -38,7 +48,7 @@ class SimHttpClient:
         headers = {"Content-Type": "application/json"} if payload is not None else {}
         req = urllib.request.Request(url, data=data, headers=headers, method=method)
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with self._opener.open(req, timeout=timeout) as resp:
                 raw = resp.read().decode("utf-8")
         except urllib.error.HTTPError as exc:
             body = exc.read().decode("utf-8", errors="replace")
@@ -52,6 +62,13 @@ class SimHttpClient:
 
     def get_state(self, timeout: float = 10.0) -> dict:
         return self._request("GET", "/api/state", timeout=timeout)
+
+    def get_targets(self, timeout: float = 10.0) -> dict:
+        return self._request("GET", "/api/targets", timeout=timeout)
+
+    def get_doctor(self, model: str | None = None, timeout: float = 10.0) -> dict:
+        path = f"/api/doctor?model={urllib.parse.quote(model)}" if model else "/api/doctor"
+        return self._request("GET", path, timeout=timeout)
 
     def sh(self, cmd: str, timeout: float = 15.0) -> dict:
         return self._request("POST", "/api/device/sh", {"cmd": cmd, "timeout": timeout}, timeout=timeout + 10.0)
@@ -178,14 +195,45 @@ def _cmd_dmesg(client: SimHttpClient, _args: list[str]) -> int:
 
 def _cmd_info(client: SimHttpClient, _args: list[str]) -> int:
     st = client.get_state()
-    print(json.dumps({
-        "model": "ILCE-ZV-E10",
-        "firmware": "2.03",
+    model = st.get("model_code") or st.get("model") or "ILCE-ZV-E10"
+    firmware = st.get("firmware") or "2.03"
+    payload = {
+        "model": model,
+        "target_id": st.get("model") or "zve10",
+        "firmware": firmware,
         "simulator": True,
         "powered": st.get("powered"),
         "ready": st.get("ready"),
         "nand_persistent": True,
-    }, ensure_ascii=False))
+    }
+    for opt_key in ("generation", "soc", "arch", "target_name"):
+        if st.get(opt_key):
+            payload[opt_key] = st[opt_key]
+    print(json.dumps(payload, ensure_ascii=False))
+    return 0
+
+
+def _cmd_models(client: SimHttpClient, _args: list[str]) -> int:
+    res = client.get_targets()
+    print(json.dumps(res, ensure_ascii=False))
+    return 0
+
+
+def _cmd_doctor(client: SimHttpClient, args: list[str]) -> int:
+    model: str | None = None
+    strict = False
+    it = iter(args)
+    for tok in it:
+        if tok == "--model":
+            model = next(it, None)
+        elif tok == "--strict":
+            strict = True
+        elif not tok.startswith("-") and model is None:
+            model = tok
+    res = client.get_doctor(model=model)
+    print(json.dumps(res, ensure_ascii=False))
+    if strict and not res.get("ok", True):
+        return 1
     return 0
 
 
@@ -204,7 +252,7 @@ def _cmd_wait(client: SimHttpClient, args: list[str]) -> int:
         except Exception:
             pass
         time.sleep(0.5)
-    print("Timed out waiting for ZV-E10 simulator ready", file=sys.stderr)
+    print("Timed out waiting for camera simulator ready", file=sys.stderr)
     return 1
 
 
@@ -226,6 +274,8 @@ COMMANDS: dict[str, Callable[[SimHttpClient, list[str]], int]] = {
     "ps": _cmd_ps,
     "dmesg": _cmd_dmesg,
     "info": _cmd_info,
+    "models": _cmd_models,
+    "doctor": _cmd_doctor,
     "wait": _cmd_wait,
     "reboot": _cmd_reboot,
 }
@@ -303,8 +353,8 @@ def main() -> int:
                 reconf(encoding="utf-8", errors="replace")
             except Exception:
                 pass
-    if len(sys.argv) < 2:
-        print("usage: sim-cam.py <sh|put|get|cat|ls|rm|ps|dmesg|info|wait|reboot|rpc> [args...]")
+    if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help", "help"):
+        print("usage: sim-cam.py <sh|put|get|cat|ls|rm|ps|dmesg|info|models|doctor|wait|reboot|rpc> [args...]")
         return 0
     client = SimHttpClient()
     subcmd = sys.argv[1]

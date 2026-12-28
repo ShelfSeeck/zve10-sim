@@ -12,14 +12,15 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parent.parent
 PORT = 8759
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def req(path: str, payload: dict | None = None) -> tuple[int, bytes]:
     url = f"http://127.0.0.1:{PORT}{path}"
     if payload is None:
-        r = urllib.request.urlopen(url, timeout=10)
+        r = _OPENER.open(url, timeout=10)
     else:
-        r = urllib.request.urlopen(
+        r = _OPENER.open(
             urllib.request.Request(
                 url,
                 data=json.dumps(payload).encode(),
@@ -186,12 +187,13 @@ def verify_external_plugin(plugin_path: str) -> None:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
+    ap.add_argument("--model", default="zve10", help="Camera target ID or alias (default: zve10)")
     ap.add_argument("--plugin", default="", help="Optional external ARMv7 .so to test hot-mount & unmount")
     args = ap.parse_args()
 
-    srv_log = open("/tmp/zve10-e2e-server.log", "wb")
+    srv_log = open(f"/tmp/{args.model}-e2e-server.log", "wb")
     proc = subprocess.Popen(
-        [sys.executable, "-u", str(ROOT / "sim.py"), "--lang", "cn", "--port", str(PORT)],
+        [sys.executable, "-u", str(ROOT / "sim.py"), "--model", args.model, "--lang", "cn", "--port", str(PORT)],
         stdout=srv_log,
         stderr=subprocess.STDOUT,
     )

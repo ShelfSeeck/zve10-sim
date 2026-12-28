@@ -18,6 +18,11 @@ python3 sim.py --lang cn --factory-reset --port 8750
 
 | 参数 | 默认值 | 说明 |
 |---|---|---|
+| `--model` | `zve10` | 目标机型 ID 或别名（`zve10`、`a7m3`、`a7c`、`a7m4`、`fx30`、`a7c2`、`a7cr`、`a7m5`）。 |
+| `--target-dir` | 无 | 额外外部目标包搜索目录（可重复传入）。 |
+| `--upstream-dir` / `--qemu-bin` / `--kernel` / `--firmware` | 无 | 显式覆盖外部上游仓库、QEMU、内核或固件路径。 |
+| `--cmos-image` | 无 | 可选初始自定义 CMOS 图像路径（Gen2 机型）。 |
+| `--strict-preflight` | 关闭 | 缺少必需外部资源时直接返回非零退出码。 |
 | `--host` / `--port` | `127.0.0.1` / `8750` | HTTP 与 MJPEG 监听地址（绑定非回环地址时输出安全警告）。 |
 | `--lang` | `cn` | 固件菜单语言：`cn`（中文）或 `jp`（日语）。 |
 | `--scene` | `scenic` | 虚拟取景背景：`scenic`、`studio`、`highkey`、`raw_black`。 |
@@ -57,7 +62,7 @@ python3 sim.py --lang cn --factory-reset --port 8750
 
 ## 3. 外置插件测试闭环（原生 `bootin.elf` 加载）
 
-`bin/sim-cam.py` 对接 `http://127.0.0.1:8750`（可通过 `ZVE10_SIM_URL` 覆盖），兼容真机 `camtool`（`cam.py`）命令行与 JSON 行 `rpc` 协议。支持 `--cam-py` 参数的外部工具无需改动即可直接接入。
+`bin/sim-cam.py` 对接 `http://127.0.0.1:8750`（优先读取 `SIM_URL`，回退 `ZVE10_SIM_URL`），兼容真机 `camtool`（`cam.py`）命令行与 JSON 行 `rpc` 协议。支持 `--cam-py` 参数的外部工具无需改动即可直接接入。
 
 ```bash
 # 1. 等待开机就绪并检查设备状态
@@ -88,9 +93,9 @@ python3 sim.py --lang cn --factory-reset --port 8750
 
 ## 4. `bin/sim-cam.py` 与 HTTP API 速查
 
-- **`bin/sim-cam.py` 子命令**：`sh [-t <秒>] <命令>`、`put <本地> <远端>`、`get <远端> [本地]`、`cat`、`ls`、`rm`、`ps`、`dmesg`、`info`、`wait [超时秒数]`、`reboot`、`rpc`。
-- **HTTP `GET` 接口**：`/api/state`、`/api/logs`、`/api/frame.jpg`、`/api/frame.png`（加 `?raw=1` 取透明 RGBA UI 图层）、`/api/stream`（MJPEG 实时流）。
-- **HTTP `POST` 接口**：`/api/power`、`/api/key`、`/api/dial`、`/api/touch`、`/api/sim`、`/api/reload`、`/api/screenshot`、`/api/device/{sh,put,get,reboot,factory_reset}`。
+- **`bin/sim-cam.py` 子命令**：`sh [-t <秒>] <命令>`、`put <本地> <远端>`、`get <远端> [本地]`、`cat`、`ls`、`rm`、`ps`、`dmesg`、`info`、`models`、`doctor [--model <id>]`、`wait [超时秒数]`、`reboot`、`rpc`。
+- **HTTP `GET` 接口**：`/api/state`、`/api/logs`、`/api/targets`、`/api/target/schema`、`/api/doctor`、`/api/frame.jpg`、`/api/frame.png`（加 `?raw=1` 取透明 RGBA UI 图层）、`/api/stream`（MJPEG 实时流）。
+- **HTTP `POST` 接口**：`/api/power`、`/api/key`、`/api/dial`、`/api/touch`、`/api/sim`、`/api/reload`、`/api/target/switch`、`/api/mode`、`/api/sd`、`/api/cmos`、`/api/screenshot`、`/api/device/{sh,put,get,reboot,factory_reset}`。
 
 ## 5. 真机仿真边界（真实运行 vs. 软件桩）
 

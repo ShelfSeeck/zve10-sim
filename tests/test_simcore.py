@@ -15,7 +15,9 @@ import threading
 import time
 import unittest
 from urllib.error import HTTPError
-from urllib.request import Request, urlopen
+from urllib.request import ProxyHandler, Request, build_opener
+
+_NO_PROXY_OPENER = build_opener(ProxyHandler({}))
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -393,7 +395,7 @@ class FacadeAndHttpTests(unittest.TestCase):
     def _post(self, url: str, body: bytes, ctype: str = "application/json") -> tuple[int, dict]:
         req = Request(url, data=body, method="POST", headers={"Content-Type": ctype})
         try:
-            with urlopen(req, timeout=3.0) as resp:
+            with _NO_PROXY_OPENER.open(req, timeout=3.0) as resp:
                 return resp.status, json.loads(resp.read().decode("utf-8"))
         except HTTPError as err:
             with err:
@@ -429,12 +431,12 @@ class FacadeAndHttpTests(unittest.TestCase):
         th.start()
         try:
             base = f"http://127.0.0.1:{port}"
-            with urlopen(f"{base}/api/state", timeout=3.0) as r:
+            with _NO_PROXY_OPENER.open(f"{base}/api/state", timeout=3.0) as r:
                 self.assertEqual(r.status, 200)
                 st = json.loads(r.read().decode("utf-8"))
                 self.assertTrue(st["ready"])
 
-            with urlopen(f"{base}/api/logs", timeout=3.0) as r:
+            with _NO_PROXY_OPENER.open(f"{base}/api/logs", timeout=3.0) as r:
                 logs = json.loads(r.read().decode("utf-8"))
                 self.assertIn("plugin_log", logs)
                 self.assertNotIn("zvp_log", logs)
@@ -476,7 +478,7 @@ class FacadeAndHttpTests(unittest.TestCase):
 
             # Path traversal on /js/ -> 404
             try:
-                urlopen(f"{base}/js/../app.js", timeout=3.0)
+                _NO_PROXY_OPENER.open(f"{base}/js/../app.js", timeout=3.0)
                 self.fail("Expected 404")
             except HTTPError as err:
                 with err:
@@ -495,7 +497,7 @@ class FacadeAndHttpTests(unittest.TestCase):
             facade.booting = False
             t0 = time.monotonic()
             buf = b""
-            with urlopen(f"{base}/api/stream", timeout=2.0) as resp:
+            with _NO_PROXY_OPENER.open(f"{base}/api/stream", timeout=2.0) as resp:
                 self.assertIn("multipart/x-mixed-replace", resp.headers.get("Content-Type", ""))
                 while buf.count(b"Content-Type: image/jpeg\r\n") < 2 and (time.monotonic() - t0) < 1.0:
                     chunk = resp.read(4096)

@@ -7,16 +7,15 @@ English | [简体中文](development.zh-CN.md)
 `zve10-sim` keeps a strict acyclic boundary across four layers:
 
 - **Host Orchestration (`simcore/`)**:
-  - `SimFacade` (`facade.py`) coordinates `QemuProcess`, `QmpClient`, `StorageManager`, `FramePipeline`, `SerialBus`, `DeviceRpc`, and `InputBridge`.
+  - `SimFacade` (`facade.py`) coordinates `TargetRegistry`, `ResourceManager`, generation adapters (`Gen1AstraAdapter`, `Gen2BionzXrAdapter`, `Gen3BionzXr2Adapter`), `QemuProcess`, `QmpClient`, `StorageManager`, `FramePipeline`, `SerialBus`, `DeviceRpc`, and `InputBridge`.
   - Lifecycle transitions use two separate counters: `self._op_seq` guards queued user requests (`reload`, `reboot`, `factory_reset`, `power_off`), while `self._gen` tracks QEMU/serial process generations.
-  - `FramePipeline` (`capture.py`) uses a Strategy fallback chain: zero-copy `MmapFrameSource` (`/dev/shm/zve10_sim_ram.bin`) → `QmpPhysFrameSource` → `QmpPagesFrameSource`.
-  - `StorageManager` (`storage.py`) owns host NAND initialization (`work/nand/{setting,log,sd}`), dual-write `sync_file_to_nand()`, and two-stage guest tar pull (`sync_from_guest()`) before shutdown/reboot.
+  - `FramePipeline` (`capture.py`) uses a Strategy fallback chain: `MmapFrameSource` / `FastShmFrameSource` / `HosdContainerSource` → `QmpPhysFrameSource` → `QmpPagesFrameSource` → `QmpScreendumpSource`.
+  - `StorageManager` (`storage.py`) owns host NAND initialization (`work/nand/` for `zve10`, `work/models/<id>/nand/` for other targets), dual-write `sync_file_to_nand()`, and two-stage guest tar pull (`sync_from_guest()`) before shutdown/reboot.
 - **Guest Harness (`c-harness/`)**:
-  - Single-TU modular headers (`sim_wire.h` → `sim_b64.h` → `cam_sim.h` → `sim_input.h` → `sim_device_rpc.h` → `sim_capture.h` → `sim_transport.h`) compiled into `libuiobserve-sim.so`.
-  - Standalone `sim_shd.c` → `/usr/bin/sim-shd` daemon.
-  - Host C accelerator `morton_dec.c` → `libmorton_dec.so` (RGBA4444 Morton decode, FNV-1a dedup hash, and zero-allocation RGB24 alpha composite).
+  - Organized by generation: `common/` (`sim_wire.h`, `sim_b64.h`, `sim_device_rpc.h`, `sim_shd.c`, `frame_dec.c`), `gen1_astra/`, `gen2_bionz_xr/`, `gen3_bionz_xr2/`, plus host ASan+UBSan unit tests in `tests/test_c_harness.c`.
+  - Host C accelerator `common/frame_dec.c` → `libmorton_dec.so` (RGBA4444 Morton decode, FNV-1a dedup hash, and zero-allocation RGB24 alpha composite).
 - **Web Console (`web/`)**:
-  - Zero-build native ES modules: `js/api.js`, `js/hardware_controls.js` (reusable hardware input framework), `js/input.js` (declarative ZV-E10 body binding), `js/monitor.js` (state/log polling & stream recovery), and `app.js`.
+  - Zero-build native ES modules: `js/api.js`, `js/hardware_controls.js`, `js/body_renderer.js`, `js/camera_svg.js`, `js/input.js`, `js/monitor.js`, and `app.js`.
 - **External CLI Adapter (`bin/sim-cam.py`)**:
   - Single-file zero-dependency `camtool` adapter built around `SimHttpClient` and a table-driven command dispatcher.
 
@@ -40,8 +39,8 @@ Understanding which guest process is injected avoids subtle deadlocks:
 
 | Area Changed | Build / Lint Command | Verification |
 |---|---|---|
-| `c-harness/*` | `make build` (runs `make -C c-harness` + `verify_arm_abi.py` automatically) | Check 0 warnings + `ABI OK` on all 3 ARM outputs; optionally run host ASan+UBSan on standalone C helpers (`sim_shd.c`, `sim_b64.h`); run `make test-e2e`. |
-| `simcore/*`, `scripts/*`, `bin/sim-cam.py` | None (pure Python) | `make test` (runs `py_compile` + `tests/test_simcore.py` + `tests/test_sim_cam.py`). |
+| `c-harness/*` | `make build [MODEL=<id>]` + `make test-c` | Check 0 warnings + `ABI OK`; `make test-c` runs host ASan+UBSan (`tests/test_c_harness.c`). |
+| `simcore/*`, `scripts/*`, `bin/sim-cam.py`, `targets/*` | None (pure Python/JSON) | `make test` (runs `test-c` + `py_compile` + `test_simcore.py`, `test_sim_cam.py`, `test_targets.py`, `test_resources.py`). |
 | `web/*` | None (zero-build ESM; reload browser) | `make test` (includes `node --check web/app.js web/js/*.js` + `node tests/test_web_input.mjs`). |
 | Before committing | `make build && make test` | Also run `make test-e2e` whenever guest C, staging, storage, or QEMU boot paths change. |
 
