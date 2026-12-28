@@ -2,7 +2,16 @@
 
 English | [简体中文](README.zh-CN.md)
 
-Plugin-agnostic Sony ZV-E10 (Mark I, FW 2.03) virtual camera testbed with a physical-button web console, host-persisted storage (`work/nand/{setting,log,sd}`), and a `camtool`-compatible device interface.
+Run authentic Sony ZV-E10 (Mark I, FW 2.03) firmware inside QEMU with a real-time interactive camera console, persistent camera storage, and a `camtool`-compatible device interface—without touching physical hardware.
+
+## What You Can Do
+
+- **Test camera plugins & firmware UI safely**: Boot real Sony FW 2.03 (`bootin.elf` + `im.elf`) on your PC, iterate on ARMv7 `.so` plugins, and verify menus, OSD overlays, state machines, and symbol offsets without risking or re-plugging a physical camera.
+- **Operate a full virtual camera body in the browser**: Click, press-and-hold, or slide every physical control—`MENU`, `Fn`, `C1`, `MOVIE`, D-pad, zoom rocker (`W`/`T`), top dial, rear wheel, `OFF/ON` power switch, and 640×480 touchscreen—with live 60 fps MJPEG output over switchable backdrops.
+- **Verify native deployment & power-cycle persistence**: Push `.so` files to `/log/`, enable `/setting/mode/preload` via stock `change_mode.sh`, reboot or power-cycle, and confirm settings and plugins survive restarts (plus optional `--strict-warmboot` emulation).
+- **Drop-in external tooling & automation**: Point existing `--cam-py` deployment scripts or AI/automated test workflows directly at `bin/sim-cam.py` (`sh`, `put`, `get`, `reboot`, `wait`, JSON-line `rpc`) or the HTTP API (`/api/key`, `/api/touch`, `/api/frame.png`, `/api/device/*`).
+- **Simulate edge conditions on demand**: Switch Chinese/Japanese firmware UI, 180° screen flip, exposure modes (`P`/`A`/`S`/`M`), `REC` state, thermal presets (normal/warning/overheat), and capture raw/composed screenshots or live guest logs.
+- **Clear scope**: Faithful to Sony's firmware software stack and UI/input behavior; physical sensor/ISP capture and real photo/video recording are stubbed (see [Hardware Fidelity Boundaries](docs/usage.md#5-hardware-fidelity-boundaries-what-is-real-vs-stubbed)).
 
 ## Project Positioning
 
