@@ -11,8 +11,8 @@ TEST_BIN := $(OUT_ROOT)/test_c_harness
 COMMON_HDRS := common/sim_wire.h common/sim_b64.h common/sim_device_rpc.h
 GEN1_HDRS   := $(COMMON_HDRS) \
                gen1_astra/gen1_profile_schema.h \
-               gen1_astra/sim_transport.h gen1_astra/sim_input.h \
-               gen1_astra/sim_capture.h gen1_astra/cam_sim.h \
+               gen1_astra/sim_transport.h gen1_astra/sim_cam_stack.h \
+               gen1_astra/sim_input.h gen1_astra/sim_capture.h gen1_astra/cam_sim.h \
                gen1_astra/ui-raster.h gen1_astra/ui-gemini-raster.h \
                gen1_astra/ui-gemini-backend.h gen1_astra/ui-present.h \
                gen1_astra/ui-slow-clear.h gen1_astra/ui-headless.h
@@ -148,7 +148,7 @@ $(OUT_ROOT):
 $(OUT_ROOT)/libmorton_dec.so: common/frame_dec.c | $(OUT_ROOT)
 	$(HOST_CC) -shared -fPIC -O3 -march=native -Wall -Wextra -Werror -o $@ $<
 
-test-host: $(OUT_ROOT)/libmorton_dec.so tests/test_c_harness.c common/frame_dec.c common/sim_shd.c $(COMMON_HDRS) $(MODEL_PROFILES) gen2_bionz_xr/sim_gen2_bridge.h gen2_bionz_xr/sim_gen2_agent.c gen2_bionz_xr/sim_gen2_preload.c gen3_bionz_xr2/sim_gen3_bridge.h gen3_bionz_xr2/sim_gen3_agent.c gen1_astra/ui-raster.h gen1_astra/ui-present.h | $(OUT_ROOT)
+test-host: $(OUT_ROOT)/libmorton_dec.so tests/test_c_harness.c common/frame_dec.c common/sim_shd.c $(COMMON_HDRS) $(MODEL_PROFILES) gen2_bionz_xr/sim_gen2_bridge.h gen2_bionz_xr/sim_gen2_agent.c gen2_bionz_xr/sim_gen2_preload.c gen3_bionz_xr2/sim_gen3_bridge.h gen3_bionz_xr2/sim_gen3_agent.c gen1_astra/ui-raster.h gen1_astra/ui-present.h gen1_astra/sim_cam_stack.h | $(OUT_ROOT)
 	$(HOST_CC) $(HOST_ASAN_CFLAGS) -I. -Icommon -o $(TEST_BIN) tests/test_c_harness.c -lpthread -lm
 	$(TEST_BIN)
 

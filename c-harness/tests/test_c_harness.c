@@ -17,7 +17,9 @@
 #define SIM_SHD_HOST_TEST 1
 #include "../common/sim_shd.c"
 
-/* 2. Gen1 Astra profiles & pure raster/present helpers */
+/* 2. Gen1 Astra profiles, virtual camera stack & pure raster/present helpers */
+#include "../common/sim_wire.h"
+#include "../gen1_astra/sim_cam_stack.h"
 #include "../../targets/zve10/harness/model_profile.h"
 #include "../../targets/a7m3/harness/model_profile.h"
 #include "../../targets/a7c/harness/model_profile.h"
@@ -624,6 +626,185 @@ static void test_gen3_bridge_and_agent(void)
     puts("[PASS] gen3 sim_gen3_bridge.h + agent + common RPC");
 }
 
+/* ==================== Test 7: Gen1 Virtual Camera Stack ==================== */
+static void test_gen1_cam_stack(void)
+{
+    /* sim_wire_next_kv & sim_wire_parse_i32 */
+    const char *cur = "  iso=800  ev_x10=-15  ";
+    char k[32], v[32];
+    int iv = 0;
+    assert(sim_wire_next_kv(&cur, k, sizeof k, v, sizeof v) == 1);
+    assert(strcmp(k, "iso") == 0 && strcmp(v, "800") == 0);
+    assert(sim_wire_parse_i32(v, &iv) == 0 && iv == 800);
+    assert(sim_wire_next_kv(&cur, k, sizeof k, v, sizeof v) == 1);
+    assert(strcmp(k, "ev_x10") == 0 && strcmp(v, "-15") == 0);
+    assert(sim_wire_parse_i32(v, &iv) == 0 && iv == -15);
+    assert(sim_wire_next_kv(&cur, k, sizeof k, v, sizeof v) == 0);
+
+    const char *bad_cur = "broken_token";
+    assert(sim_wire_next_kv(&bad_cur, k, sizeof k, v, sizeof v) == -1);
+    assert(sim_wire_parse_i32("12abc", &iv) == -1);
+    assert(sim_wire_parse_i32("", &iv) == -1);
+
+    /* Default E PZ 16-50mm F3.5-5.6 OSS state (aligned with host VirtualCameraStack defaults) */
+    sim_cam_state_reset();
+    sim_cam_state_t st;
+    sim_cam_snapshot(&st);
+    assert(st.exp_mode == SIM_CAM_EXP_P);
+    assert(st.min_focal == 160 && st.max_focal == 500);
+    assert(st.open_ap == 350 && st.min_ap == 2200);
+    assert(st.focal_x10 == 160 && st.aperture_x10 == 35);
+    assert(st.focus_mode == 0 && st.focus_dist_cm == 200 && st.af_locked == 0);
+    assert(st.flash_mode == SIM_CAM_FLASH_AUTO && st.flash_comp_x10 == 0 && st.flash_ready == 1);
+    assert(st.wb_mode == 0 && st.wb_kelvin == 5500 && st.wb_ab == 0 && st.wb_gm == 0);
+    assert(st.style == 1 && st.pp == 0);
+
+    int pfd[2];
+    assert(pipe(pfd) == 0);
+    __sync_lock_test_and_set(&sim_transport_fd, pfd[1]);
+
+    /* CAM_QUERY exact wire format */
+    char resp[4096];
+    sim_cam_handle_query("");
+    read_pipe_all(pfd[0], resp, sizeof resp);
+    assert(strcmp(resp,
+                  "SIM_CAM_STATE exp_mode=1 iso=0 shutter_num=1 shutter_den=125 aperture_x10=35 ev_x10=0 "
+                  "wb_mode=0 wb_kelvin=5500 wb_ab=0 wb_gm=0 style=1 pp=0 "
+                  "flash_mode=1 flash_comp_x10=0 flash_ready=1 focal_x10=160 focus_mode=0 focus_dist_cm=200\n") == 0);
+
+    /* CAM_SET all 17 keys + forward-compatible unknown key */
+    sim_cam_handle_set(
+        "exp_mode=4 iso=3200 shutter_num=1 shutter_den=500 aperture_x10=56 ev_x10=-10 "
+        "wb_mode=7 wb_kelvin=4200 wb_ab=3 wb_gm=-2 style=11 pp=12 "
+        "flash_mode=2 flash_comp_x10=15 focal_x10=350 focus_mode=2 focus_dist_cm=150 future_knob=99");
+    read_pipe_all(pfd[0], resp, sizeof resp);
+    assert(strcmp(resp,
+                  "SIM_CAM_STATE exp_mode=4 iso=3200 shutter_num=1 shutter_den=500 aperture_x10=56 ev_x10=-10 "
+                  "wb_mode=7 wb_kelvin=4200 wb_ab=3 wb_gm=-2 style=11 pp=12 "
+                  "flash_mode=2 flash_comp_x10=15 flash_ready=1 focal_x10=350 focus_mode=2 focus_dist_cm=150\n") == 0);
+    assert(sim_cam_get_fw_exp_mode() == SIM_CAM_EXP_M);
+
+    /* Clamping out-of-range values (low and high) */
+    sim_cam_handle_set("exp_mode=99 iso=999999 shutter_num=0 shutter_den=999999 aperture_x10=1 ev_x10=-999 "
+                       "wb_kelvin=100 wb_ab=99 wb_gm=-99 flash_mode=99 flash_comp_x10=99 focal_x10=99999 focus_dist_cm=1");
+    read_pipe_all(pfd[0], resp, sizeof resp);
+    assert(strstr(resp, "exp_mode=4 iso=102400 shutter_num=1 shutter_den=32000 aperture_x10=10 ev_x10=-50") != NULL);
+    assert(strstr(resp, "wb_kelvin=2500 wb_ab=9 wb_gm=-9") != NULL);
+    assert(strstr(resp, "flash_mode=5 flash_comp_x10=30 flash_ready=1 focal_x10=6000 focus_mode=2 focus_dist_cm=10\n") != NULL);
+
+    /* Atomic rejection on malformed CAM_SET (state must remain unchanged) */
+    sim_cam_handle_set("iso=400 bad_pair_without_eq");
+    read_pipe_all(pfd[0], resp, sizeof resp);
+    assert(strcmp(resp, "SIM_ERR bad_cam_set\n") == 0);
+    sim_cam_snapshot(&st);
+    assert(st.iso == 102400);
+
+    sim_cam_handle_set("iso=not_an_int");
+    read_pipe_all(pfd[0], resp, sizeof resp);
+    assert(strcmp(resp, "SIM_ERR bad_cam_set\n") == 0);
+
+    /* CAM_FLASH fire / test / charge / recycle timing */
+    sim_cam_state_reset();
+    sim_cam_handle_set("flash_mode=0");
+    read_pipe_all(pfd[0], resp, sizeof resp);
+
+    sim_cam_handle_flash_at("fire", 1000ull);
+    read_pipe_all(pfd[0], resp, sizeof resp);
+    assert(strcmp(resp, "SIM_CAM_EVENT flash fired=0\n") == 0);
+
+    sim_cam_handle_flash_at("test", 1000ull);
+    read_pipe_all(pfd[0], resp, sizeof resp);
+    assert(strcmp(resp, "SIM_CAM_EVENT flash fired=1\n") == 0);
+
+    /* Still recharging at +200ms -> fired=0 */
+    sim_cam_handle_flash_at("test", 1200ull);
+    read_pipe_all(pfd[0], resp, sizeof resp);
+    assert(strcmp(resp, "SIM_CAM_EVENT flash fired=0\n") == 0);
+
+    /* Recycled at +800ms -> fired=1 */
+    sim_cam_handle_flash_at("test", 1800ull);
+    read_pipe_all(pfd[0], resp, sizeof resp);
+    assert(strcmp(resp, "SIM_CAM_EVENT flash fired=1\n") == 0);
+
+    /* Explicit charge restores flash_ready=1 */
+    sim_cam_handle_flash_at("charge", 1900ull);
+    read_pipe_all(pfd[0], resp, sizeof resp);
+    assert(strstr(resp, "SIM_CAM_STATE ") != NULL && strstr(resp, "flash_ready=1") != NULL);
+
+    sim_cam_handle_flash_at("invalid_op", 1900ull);
+    read_pipe_all(pfd[0], resp, sizeof resp);
+    assert(strcmp(resp, "SIM_ERR bad_cam_flash\n") == 0);
+
+    /* Physical keys: S1 AF lock/release (emits locked=1 on press, locked=0 on release) */
+    sim_cam_state_reset();
+    sim_cam_on_key_at(SIM_CAM_KEY_SHUTTER_S1, 1, 2000ull);
+    sim_cam_snapshot(&st);
+    assert(st.af_locked == 1);
+    read_pipe_all(pfd[0], resp, sizeof resp);
+    assert(strcmp(resp, "SIM_CAM_EVENT af_lock locked=1 focus_dist_cm=200\n") == 0);
+
+    sim_cam_on_key_at(SIM_CAM_KEY_SHUTTER_S1, 0, 2050ull);
+    sim_cam_snapshot(&st);
+    assert(st.af_locked == 0);
+    read_pipe_all(pfd[0], resp, sizeof resp);
+    assert(strcmp(resp, "SIM_CAM_EVENT af_lock locked=0 focus_dist_cm=200\n") == 0);
+
+    /* Physical keys: S2 capture + AUTO/FILL/OFF flash logic */
+    /* AUTO mode at ISO 400 / EV 0 -> no flash */
+    sim_cam_handle_set("flash_mode=1 iso=400 ev_x10=0");
+    read_pipe_all(pfd[0], resp, sizeof resp);
+    sim_cam_on_key_at(SIM_CAM_KEY_SHUTTER_S2, 1, 3000ull);
+    read_pipe_all(pfd[0], resp, sizeof resp);
+    assert(strcmp(resp, "SIM_CAM_EVENT capture flash_fired=0 focal_x10=160 aperture_x10=35 shutter_num=1 shutter_den=125 iso=400\n") == 0);
+
+    /* AUTO mode at ISO 1600 -> flash fires */
+    sim_cam_handle_set("iso=1600");
+    read_pipe_all(pfd[0], resp, sizeof resp);
+    sim_cam_on_key_at(SIM_CAM_KEY_SHUTTER_S2, 1, 3100ull);
+    read_pipe_all(pfd[0], resp, sizeof resp);
+    assert(strcmp(resp, "SIM_CAM_EVENT capture flash_fired=1 focal_x10=160 aperture_x10=35 shutter_num=1 shutter_den=125 iso=1600\n") == 0);
+
+    /* Immediate S2 while flash recharging -> flash_fired=0 */
+    sim_cam_on_key_at(SIM_CAM_KEY_SHUTTER_S2, 1, 3200ull);
+    read_pipe_all(pfd[0], resp, sizeof resp);
+    assert(strstr(resp, "SIM_CAM_EVENT capture flash_fired=0 ") != NULL);
+
+    /* FILL mode after recycle -> flash fires even at ISO 100 */
+    sim_cam_handle_set("flash_mode=2 iso=100");
+    read_pipe_all(pfd[0], resp, sizeof resp);
+    sim_cam_on_key_at(SIM_CAM_KEY_SHUTTER_S2, 1, 4000ull);
+    read_pipe_all(pfd[0], resp, sizeof resp);
+    assert(strcmp(resp, "SIM_CAM_EVENT capture flash_fired=1 focal_x10=160 aperture_x10=35 shutter_num=1 shutter_den=125 iso=100\n") == 0);
+    sim_cam_snapshot(&st);
+    assert(st.shot_count == 4u && st.flash_fired_count == 2u);
+
+    /* Physical keys: Zoom T (0x15010200, +20) / Zoom W (0x15010210, -20) & [160, 500] clamping */
+    assert(SIM_CAM_KEY_ZOOM_T == 0x15010200u && SIM_CAM_KEY_ZOOM_W == 0x15010210u);
+    sim_cam_state_reset();
+    sim_cam_on_key_at(SIM_CAM_KEY_ZOOM_T, 1, 5000ull);
+    read_pipe_all(pfd[0], resp, sizeof resp);
+    assert(strcmp(resp, "SIM_CAM_EVENT zoom focal_x10=180\n") == 0);
+    for (int i = 0; i < 20; ++i) sim_cam_on_key_at(SIM_CAM_KEY_ZOOM_T, 1, 5010ull + (uint64_t)i);
+    read_pipe_all(pfd[0], resp, sizeof resp);
+    assert(sim_cam_get_focal_x10() == 500);
+    assert(strstr(resp, "SIM_CAM_EVENT zoom focal_x10=500\n") != NULL);
+
+    sim_cam_on_key_at(SIM_CAM_KEY_ZOOM_W, 1, 5100ull);
+    read_pipe_all(pfd[0], resp, sizeof resp);
+    assert(strcmp(resp, "SIM_CAM_EVENT zoom focal_x10=480\n") == 0);
+    for (int i = 0; i < 20; ++i) sim_cam_on_key_at(SIM_CAM_KEY_ZOOM_W, 1, 5110ull + (uint64_t)i);
+    read_pipe_all(pfd[0], resp, sizeof resp);
+    assert(sim_cam_get_focal_x10() == 160);
+    assert(strstr(resp, "SIM_CAM_EVENT zoom focal_x10=160\n") != NULL);
+
+    __sync_lock_test_and_set(&sim_transport_fd, -1);
+    close(pfd[0]);
+    close(pfd[1]);
+    sim_cam_state_reset();
+
+    puts("[PASS] gen1 sim_cam_stack.h (wire, keys, flash, zoom)");
+}
+
 int main(void)
 {
     test_frame_dec();
@@ -632,6 +813,7 @@ int main(void)
     test_gen1_profiles();
     test_gen2_bridge_and_agent();
     test_gen3_bridge_and_agent();
+    test_gen1_cam_stack();
     puts("TEST_C_HARNESS_PASS");
     return 0;
 }

@@ -272,7 +272,10 @@ static void sim_install_cam_stubs(void)
             c += sim_thumb_patch_sym(h_vw, "_ZN24CmnViewModelWrpMediaType17getInfoMediaExistEi", (uintptr_t)sim_media_exist);
             c += sim_thumb_patch_sym(h_vw, "_ZN24CmnViewModelWrpMediaType16getInfoMediaTypeEi", (uintptr_t)sim_media_type);
             c += sim_thumb_patch_sym(h_vw, "_ZN24CmnViewModelWrpMediaType22doesPlaybackMediaExistEv", (uintptr_t)sim_ret1);
+            c += sim_thumb_patch_sym(h_vw, "_ZN24CmnViewModelWrpMediaType19isMediaWriteProtectEi", (uintptr_t)sim_ret0);
+            c += sim_thumb_patch_sym(h_vw, "_ZN24CmnViewModelWrpMediaType17isMediaFormatNeedEi", (uintptr_t)sim_ret0);
             c += sim_thumb_patch_sym(h_vw, "_ZN19CmnViewBigModelUtil19isMediaExistSlotOneEP15ViewBaseProduct", (uintptr_t)sim_ret1);
+            c += sim_thumb_patch_sym(h_vw, "_ZN19CmnViewBigModelUtil19isMediaExistSlotTwoEP15ViewBaseProduct", (uintptr_t)sim_ret0);
             c += sim_thumb_patch_sym(h_vw, "_ZN27CmnForUseMultipleViewStatus16getInitialStatusEv", (uintptr_t)sim_ret0);
             c += sim_thumb_patch_sym(h_vw, "_ZN18WrapperSettingUtil7isInhOnEP15ViewBaseProductjj", (uintptr_t)sim_inh_2arg);
             c += sim_thumb_patch_sym(h_vw, "_ZN18WrapperSettingUtil7isInhOnEP15ViewBaseProductj", (uintptr_t)sim_inh_1arg);

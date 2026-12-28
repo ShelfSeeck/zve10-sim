@@ -39,6 +39,73 @@ struct sim_line_reader {
 #define SIM_READLINE_TOO_LONG 1
 #define SIM_READLINE_EOF     -1
 
+/* Shared virtual camera stack wire commands and response/event formats. */
+#define SIM_WIRE_CMD_CAM_SET   "CAM_SET "
+#define SIM_WIRE_CMD_CAM_FLASH "CAM_FLASH "
+#define SIM_WIRE_CMD_CAM_QUERY "CAM_QUERY"
+
+#define SIM_WIRE_FMT_CAM_STATE \
+    "SIM_CAM_STATE exp_mode=%d iso=%d shutter_num=%d shutter_den=%d aperture_x10=%d ev_x10=%d " \
+    "wb_mode=%d wb_kelvin=%d wb_ab=%d wb_gm=%d style=%d pp=%d " \
+    "flash_mode=%d flash_comp_x10=%d flash_ready=%d focal_x10=%d focus_mode=%d focus_dist_cm=%d\n"
+#define SIM_WIRE_FMT_CAM_EV_AF_LOCK \
+    "SIM_CAM_EVENT af_lock locked=%d focus_dist_cm=%d\n"
+#define SIM_WIRE_FMT_CAM_EV_CAPTURE \
+    "SIM_CAM_EVENT capture flash_fired=%d focal_x10=%d aperture_x10=%d shutter_num=%d shutter_den=%d iso=%d\n"
+#define SIM_WIRE_FMT_CAM_EV_ZOOM \
+    "SIM_CAM_EVENT zoom focal_x10=%d\n"
+#define SIM_WIRE_FMT_CAM_EV_FLASH \
+    "SIM_CAM_EVENT flash fired=%d\n"
+
+/* Parse next whitespace-separated "key=value" token from *cursor.
+ * Returns 1 on valid k=v, 0 on end-of-string, -1 on malformed/overlong token. */
+SIM_MAYBE_UNUSED static int sim_wire_next_kv(const char **cursor,
+                                             char *key, size_t key_cap,
+                                             char *val, size_t val_cap)
+{
+    if (!cursor || !*cursor || !key || !val || key_cap < 2u || val_cap < 2u) return -1;
+    const char *p = *cursor;
+    while (*p == ' ' || *p == '\t') ++p;
+    if (*p == '\0') {
+        *cursor = p;
+        return 0;
+    }
+    const char *tok_start = p;
+    while (*p != '\0' && *p != ' ' && *p != '\t') ++p;
+    const char *tok_end = p;
+    *cursor = p;
+
+    const char *eq = NULL;
+    for (const char *q = tok_start; q < tok_end; ++q) {
+        if (*q == '=') {
+            eq = q;
+            break;
+        }
+    }
+    if (!eq || eq == tok_start || eq + 1 >= tok_end) return -1;
+    size_t klen = (size_t)(eq - tok_start);
+    size_t vlen = (size_t)(tok_end - (eq + 1));
+    if (klen >= key_cap || vlen >= val_cap) return -1;
+    memcpy(key, tok_start, klen);
+    key[klen] = '\0';
+    memcpy(val, eq + 1, vlen);
+    val[vlen] = '\0';
+    return 1;
+}
+
+/* Strict base-10 signed 32-bit integer parser (rejects trailing garbage / overflow). */
+SIM_MAYBE_UNUSED static int sim_wire_parse_i32(const char *s, int *out)
+{
+    if (!s || !*s || !out) return -1;
+    char *end = NULL;
+    errno = 0;
+    long v = strtol(s, &end, 10);
+    if (end == s || *end != '\0' || errno == ERANGE) return -1;
+    if (v < INT32_MIN || v > INT32_MAX) return -1;
+    *out = (int)v;
+    return 0;
+}
+
 static int sim_transport_fd = -1;
 static pthread_mutex_t sim_tline_mtx = PTHREAD_MUTEX_INITIALIZER;
 

@@ -3,6 +3,7 @@
  *   ui-observe-gen1.c -> sim_transport.h
  *     -> ../common/sim_wire.h       (UART primitives, clock, gettid)
  *     -> ../common/sim_b64.h        (standalone strict Base64 LUT codec)
+ *     -> sim_cam_stack.h            (virtual camera state, wire commands, key events)
  *     -> cam_sim.h                  (camera hardware/FSYS/VDF stubs)
  *     -> sim_input.h                (hardware input queue, self-pipe wakeup, views)
  *     -> ../common/sim_device_rpc.h (SH_EXEC via sim-shd, FILE_PUT/GET, SYNC_FS)
@@ -13,6 +14,7 @@
 
 #include "../common/sim_wire.h"
 #include "../common/sim_b64.h"
+#include "sim_cam_stack.h"
 #include "cam_sim.h"
 #include "sim_input.h"
 #include "../common/sim_device_rpc.h"
@@ -57,6 +59,9 @@ static const struct sim_cmd_entry sim_cmd_table[] = {
     SIM_CMD_ARG("FILE_GET ",          sim_handle_file_get),
     SIM_CMD_EXACT("SYNC_FS",          sim_handle_sync_fs),
     SIM_CMD_EXACT("PREPARE_SHUTDOWN", sim_handle_prepare_shutdown),
+    SIM_CMD_ARG(SIM_WIRE_CMD_CAM_SET,   sim_cam_handle_set),
+    SIM_CMD_ARG(SIM_WIRE_CMD_CAM_FLASH, sim_cam_handle_flash),
+    SIM_CMD_EXACT(SIM_WIRE_CMD_CAM_QUERY, sim_cam_handle_query),
     SIM_CMD_ARG("CAPTURE ",           sim_handle_capture),
     SIM_CMD_ARG("ACK ",               sim_handle_ack),
 };

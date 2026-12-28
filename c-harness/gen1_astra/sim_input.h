@@ -236,6 +236,7 @@ static void sim_handle_keyin(const char *arg)
         pkt.w2 = 1u;
         pkt.w4 = 1u;
         sim_evq_push(0, (void *)cb, &pkt);
+        sim_cam_on_key(code & ~0xFu, 1);
     }
     if (do_press && do_rel) usleep(25000);
     if (do_rel) {
@@ -244,6 +245,7 @@ static void sim_handle_keyin(const char *arg)
         pkt.w3 = 1u;
         pkt.w4 = 1u;
         sim_evq_push(0, (void *)cb, &pkt);
+        sim_cam_on_key(code & ~0xFu, 0);
     }
     sim_tline("SIM_KEYIN_OK 0x%08x\n", (unsigned)code);
 }
@@ -406,7 +408,9 @@ static void sim_handle_shootmode(const char *arg)
 
 static void sim_handle_set_exp_mode(const char *arg)
 {
-    sim_stub_exp_mode = atoi(arg);
+    int mode = atoi(arg);
+    sim_stub_exp_mode = mode;
+    sim_cam_sync_exp_mode_from_fw(mode);
     sim_tline("SIM_EXP_MODE_SET %d\n", sim_stub_exp_mode);
 }
 
@@ -425,8 +429,19 @@ static void sim_handle_repaint(const char *arg)
 }
 
 #if SIM_GEN1_EXPMODE_GET_OFF != 0 && SIM_GEN1_EXPMODE_SET_OFF != 0
-static int sim_stub_exp_get(void *self) { (void)self; return sim_stub_exp_mode; }
-static void sim_stub_exp_set(int raw) { if (raw >= 1 && raw <= 4) sim_stub_exp_mode = raw; }
+static int sim_stub_exp_get(void *self)
+{
+    (void)self;
+    int fw_mode = sim_cam_get_fw_exp_mode();
+    return (fw_mode >= SIM_CAM_EXP_P && fw_mode <= SIM_CAM_EXP_M) ? fw_mode : sim_stub_exp_mode;
+}
+static void sim_stub_exp_set(int raw)
+{
+    if (raw >= SIM_CAM_EXP_P && raw <= SIM_CAM_EXP_M) {
+        sim_stub_exp_mode = raw;
+        sim_cam_sync_exp_mode_from_fw(raw);
+    }
+}
 #endif
 
 static void sim_patch_expmode_once(void)
