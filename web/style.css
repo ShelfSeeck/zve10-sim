@@ -492,3 +492,75 @@ body {
 .inline-group { display: inline-flex; align-items: center; gap: 4px; }
 .inline-group[hidden] { display: none; }
 .flat-input-sm { width: 140px; }
+
+/* Minimal Camera Stack Drawer & Flash/Shutter FX */
+.cam-drawer {
+  max-width: 740px;
+}
+
+.cam-drawer .flat-row {
+  justify-content: flex-start;
+  gap: 6px;
+}
+
+.cam-label {
+  font-size: 0.7rem;
+  color: var(--muted);
+}
+
+.cam-val {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.68rem;
+  color: var(--text);
+  min-width: 24px;
+}
+
+.flat-select {
+  border: none;
+  border-radius: 4px;
+  padding: 3px 6px;
+  min-block-size: 24px;
+  background: var(--btn);
+  color: var(--text);
+  font-size: 0.72rem;
+  cursor: pointer;
+}
+
+.flat-range {
+  width: 68px;
+  height: 4px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.flat-range-xs {
+  width: 44px;
+}
+
+.lcd-flash-fx {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  pointer-events: none;
+  opacity: 0;
+  background: #ffffff;
+}
+
+.lcd-flash-fx.is-flashing {
+  animation: lcdFlashPulse 220ms ease-out;
+}
+
+.lcd-flash-fx.is-shutter {
+  animation: lcdShutterBlink 140ms ease-out;
+}
+
+@keyframes lcdFlashPulse {
+  0% { opacity: 0.85; }
+  100% { opacity: 0; }
+}
+
+@keyframes lcdShutterBlink {
+  0% { background: #000000; opacity: 0.65; }
+  50% { background: #ffffff; opacity: 0.25; }
+  100% { opacity: 0; }
+}

@@ -58,7 +58,16 @@ All physical hotspots on the camera photos follow real hardware mechanics (press
 | `Q` / `E` | Rear control wheel `-1` / `+1` |
 | `[` / `]` | Top control dial `-1` / `+1` |
 
-The bottom strip provides quick simulation controls: backdrop (`实景/色卡/亮天/纯黑`), temperature presets (`常温/告警/红温`), exposure mode (`P/A/S/M`), 180° flip, `REC` flag, language, external `.so` quick mount, reboot, factory reset, screenshot (`output/screenshots/`), and live logs drawer.
+The bottom strip provides quick simulation controls: backdrop (`实景/色卡/亮天/纯黑`), temperature presets (`常温/告警/红温`), exposure mode (`P/A/S/M`), 180° flip, `REC` flag, language, external `.so` quick mount, reboot, factory reset, screenshot (`output/screenshots/`), live logs drawer, resource doctor drawer, and the collapsible **成像** (Virtual Camera Stack) drawer.
+
+### Virtual Camera Stack (`成像` Drawer)
+
+Click **成像** in the bottom strip to toggle the borderless camera stack drawer:
+
+- **Capture & Flash**: Trigger full shutter (`拍摄 (S2)`) to write EXIF-tagged `DSCxxxxx.JPG` into `DCIM/100MSDCF/` on the virtual SD, fire a test flash (`测试闪光`), switch flash mode (`off`/`auto`/`fill`/`slow`/`rear`/`wireless`), adjust flash compensation (`-3..+3 EV`), and monitor live `闪光就绪`/`回电中` status.
+- **Exposure**: Configure `AUTO`/`P`/`A`/`S`/`M`, ISO (`AUTO` or `100..25600`), shutter speed (`1/4000..1s`), aperture (`F1.4..F22`), and EV compensation (`-3.0..+3.0`).
+- **Lens & Focus**: Select lens preset (`sel1650`, `sel35f18`, `sel50f18`, `sel2470gm`), adjust focal length (mm), focus mode (`af-s`/`af-c`/`mf`), and focus distance (`0.25m..10m`).
+- **White Balance, Creative Styles & 3D LUT**: Configure WB preset (`auto`..`custom`), Kelvin (`2500..9900K`), `AB`/`GM` micro-shifts (`-9..+9`), Creative Style (`std`, `vivid`, `bw`, `sepia`, `fl`, `in`, `sh`, etc.), Picture Profile (`off`, `pp1..pp10`, `slog2`, `slog3`, `hlg`), fine grading (`contrast`, `saturation`, `highlights`, `shadows`, `fade`, `grain`), or load/clear a `.cube` 3D LUT.
 
 ## 3. External Plugin Lifecycle (Native `bootin.elf` Flow)
 
@@ -93,9 +102,9 @@ The bottom strip provides quick simulation controls: backdrop (`实景/色卡/�
 
 ## 4. `bin/sim-cam.py` & HTTP API Quick Reference
 
-- **`bin/sim-cam.py` subcommands**: `sh [-t <sec>] <cmd>`, `put <local> <remote>`, `get <remote> [local]`, `cat`, `ls`, `rm`, `ps`, `dmesg`, `info`, `models`, `doctor [--model <id>]`, `wait [timeout]`, `reboot`, `rpc`.
-- **HTTP `GET` routes**: `/api/state`, `/api/logs`, `/api/targets`, `/api/target/schema`, `/api/doctor`, `/api/frame.jpg`, `/api/frame.png` (`?raw=1` for transparent RGBA overlay), `/api/stream` (MJPEG).
-- **HTTP `POST` routes**: `/api/power`, `/api/key`, `/api/dial`, `/api/touch`, `/api/sim`, `/api/reload`, `/api/target/switch`, `/api/mode`, `/api/sd`, `/api/cmos`, `/api/screenshot`, `/api/device/{sh,put,get,reboot,factory_reset}`.
+- **`bin/sim-cam.py` subcommands**: `sh [-t <sec>] <cmd>`, `put <local> <remote>`, `get <remote> [local]`, `cat`, `ls`, `rm`, `ps`, `dmesg`, `info`, `models`, `doctor [--model <id>]`, `wait [timeout]`, `reboot`, `camera [k=v ...]`, `capture`, `flash [test|fire|charge]`, `rpc`.
+- **HTTP `GET` routes**: `/api/state`, `/api/logs`, `/api/targets`, `/api/target/schema`, `/api/doctor`, `/api/camera`, `/api/frame.jpg`, `/api/frame.png` (`?raw=1` for transparent RGBA overlay), `/api/stream` (MJPEG).
+- **HTTP `POST` routes**: `/api/power`, `/api/key`, `/api/dial`, `/api/touch`, `/api/sim`, `/api/reload`, `/api/target/switch`, `/api/mode`, `/api/sd`, `/api/cmos`, `/api/camera`, `/api/camera/capture`, `/api/camera/flash`, `/api/camera/lut`, `/api/screenshot`, `/api/device/{sh,put,get,reboot,factory_reset}`.
 
 ## 5. Hardware Fidelity Boundaries (What Is Real vs. Stubbed)
 

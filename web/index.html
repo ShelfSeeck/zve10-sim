@@ -48,6 +48,7 @@
         <img id="lcd-stream" src="/api/stream" width="640" height="480" alt="640×480 取景画面" draggable="false">
         <div id="touch-surface" class="touch-surface" role="application" aria-label="触摸屏" tabindex="0"></div>
         <div class="touch-hud" id="touch-hud" hidden aria-hidden="true">0, 0</div>
+        <div class="lcd-flash-fx" id="lcd-flash-fx" aria-hidden="true"></div>
         <div class="lcd-overlay" id="lcd-overlay" hidden>
           <span class="spinner" id="lcd-overlay-spinner" aria-hidden="true"></span>
           <span id="lcd-overlay-text">启动中…</span>
@@ -129,6 +130,7 @@
         <span class="gap" aria-hidden="true"></span>
         <button type="button" class="flat-btn" id="btn-toggle-logs" aria-pressed="false">日志</button>
         <button type="button" class="flat-btn" id="btn-toggle-doctor" aria-pressed="false">资源</button>
+        <button type="button" class="flat-btn" id="btn-toggle-cam" aria-pressed="false">成像</button>
         <span class="metric-text" id="hdr-metric" aria-live="polite">连接中…</span>
       </div>
 
@@ -157,6 +159,199 @@
           <button type="button" class="flat-btn" id="btn-refresh-doctor">刷新</button>
         </div>
         <pre class="log-box" id="doctor-box"></pre>
+      </div>
+
+      <!-- Collapsible Borderless Camera Stack Drawer -->
+      <div class="logs-drawer cam-drawer" id="cam-drawer" hidden aria-label="虚拟成像栈">
+        <div class="flat-row">
+          <button type="button" class="flat-btn" id="btn-cam-capture">拍摄 (S2)</button>
+          <button type="button" class="flat-btn" id="btn-cam-flash-test">测试闪光</button>
+          <label class="cam-label" for="cam-flash-mode">闪光</label>
+          <select id="cam-flash-mode" class="flat-select">
+            <option value="off">off</option>
+            <option value="auto" selected>auto</option>
+            <option value="fill">fill</option>
+            <option value="slow">slow</option>
+            <option value="rear">rear</option>
+            <option value="wireless">wireless</option>
+          </select>
+          <label class="cam-label" for="cam-flash-comp">闪补</label>
+          <input type="range" id="cam-flash-comp" class="flat-range flat-range-xs" min="-3" max="3" step="0.5" value="0">
+          <span id="cam-flash-comp-val" class="cam-val">0.0</span>
+          <span id="cam-flash-badge" class="flag-pill is-on">闪光就绪</span>
+          <span id="cam-last-shot" class="metric-text"></span>
+        </div>
+
+        <div class="flat-row">
+          <label class="cam-label" for="cam-exp-mode">模式</label>
+          <select id="cam-exp-mode" class="flat-select">
+            <option value="AUTO">AUTO</option>
+            <option value="P" selected>P</option>
+            <option value="A">A</option>
+            <option value="S">S</option>
+            <option value="M">M</option>
+          </select>
+          <label class="cam-label" for="cam-iso">ISO</label>
+          <select id="cam-iso" class="flat-select">
+            <option value="0" selected>AUTO</option>
+            <option value="100">100</option>
+            <option value="200">200</option>
+            <option value="400">400</option>
+            <option value="800">800</option>
+            <option value="1600">1600</option>
+            <option value="3200">3200</option>
+            <option value="6400">6400</option>
+            <option value="12800">12800</option>
+            <option value="25600">25600</option>
+          </select>
+          <label class="cam-label" for="cam-shutter">快门</label>
+          <select id="cam-shutter" class="flat-select">
+            <option value="1/4000">1/4000</option>
+            <option value="1/2000">1/2000</option>
+            <option value="1/1000">1/1000</option>
+            <option value="1/500">1/500</option>
+            <option value="1/250">1/250</option>
+            <option value="1/160">1/160</option>
+            <option value="1/125" selected>1/125</option>
+            <option value="1/60">1/60</option>
+            <option value="1/30">1/30</option>
+            <option value="1/15">1/15</option>
+            <option value="1/8">1/8</option>
+            <option value="1/4">1/4</option>
+            <option value="1/2">1/2</option>
+            <option value="1/1">1s</option>
+          </select>
+          <label class="cam-label" for="cam-aperture">光圈</label>
+          <select id="cam-aperture" class="flat-select">
+            <option value="14">F1.4</option>
+            <option value="16">F1.6</option>
+            <option value="18">F1.8</option>
+            <option value="20">F2.0</option>
+            <option value="22">F2.2</option>
+            <option value="25">F2.5</option>
+            <option value="28">F2.8</option>
+            <option value="32">F3.2</option>
+            <option value="35" selected>F3.5</option>
+            <option value="40">F4.0</option>
+            <option value="45">F4.5</option>
+            <option value="50">F5.0</option>
+            <option value="56">F5.6</option>
+            <option value="63">F6.3</option>
+            <option value="71">F7.1</option>
+            <option value="80">F8.0</option>
+            <option value="90">F9.0</option>
+            <option value="100">F10</option>
+            <option value="110">F11</option>
+            <option value="130">F13</option>
+            <option value="140">F14</option>
+            <option value="160">F16</option>
+            <option value="180">F18</option>
+            <option value="200">F20</option>
+            <option value="220">F22</option>
+          </select>
+          <label class="cam-label" for="cam-ev">EV</label>
+          <input type="range" id="cam-ev" class="flat-range" min="-3" max="3" step="0.3" value="0">
+          <span id="cam-ev-val" class="cam-val">0.0</span>
+        </div>
+
+        <div class="flat-row">
+          <label class="cam-label" for="cam-lens">镜头</label>
+          <select id="cam-lens" class="flat-select">
+            <option value="sel1650" selected>sel1650 (16-50mm)</option>
+            <option value="sel35f18">sel35f18 (35mm F1.8)</option>
+            <option value="sel50f18">sel50f18 (50mm F1.8)</option>
+            <option value="sel2470gm">sel2470gm (24-70mm)</option>
+          </select>
+          <label class="cam-label" for="cam-focal">焦距</label>
+          <input type="range" id="cam-focal" class="flat-range" min="16" max="70" step="1" value="24">
+          <span id="cam-focal-val" class="cam-val">24mm</span>
+          <label class="cam-label" for="cam-focus-mode">对焦</label>
+          <select id="cam-focus-mode" class="flat-select">
+            <option value="af-s" selected>AF-S</option>
+            <option value="af-c">AF-C</option>
+            <option value="mf">MF</option>
+          </select>
+          <label class="cam-label" for="cam-focus-dist">距离</label>
+          <input type="range" id="cam-focus-dist" class="flat-range" min="0.25" max="10" step="0.25" value="2">
+          <span id="cam-focus-dist-val" class="cam-val">2.00m</span>
+        </div>
+
+        <div class="flat-row">
+          <label class="cam-label" for="cam-wb-mode">白平衡</label>
+          <select id="cam-wb-mode" class="flat-select">
+            <option value="auto" selected>auto</option>
+            <option value="daylight">daylight</option>
+            <option value="shade">shade</option>
+            <option value="cloudy">cloudy</option>
+            <option value="tungsten">tungsten</option>
+            <option value="fluorescent">fluorescent</option>
+            <option value="flash">flash</option>
+            <option value="custom">custom</option>
+          </select>
+          <label class="cam-label" for="cam-wb-kelvin">色温</label>
+          <input type="range" id="cam-wb-kelvin" class="flat-range" min="2500" max="9900" step="100" value="5500">
+          <span id="cam-wb-kelvin-val" class="cam-val">5500K</span>
+          <label class="cam-label" for="cam-wb-ab">AB</label>
+          <input type="range" id="cam-wb-ab" class="flat-range flat-range-xs" min="-9" max="9" step="1" value="0">
+          <span id="cam-wb-ab-val" class="cam-val">0</span>
+          <label class="cam-label" for="cam-wb-gm">GM</label>
+          <input type="range" id="cam-wb-gm" class="flat-range flat-range-xs" min="-9" max="9" step="1" value="0">
+          <span id="cam-wb-gm-val" class="cam-val">0</span>
+          <label class="cam-label" for="cam-style">风格</label>
+          <select id="cam-style" class="flat-select">
+            <option value="std" selected>std</option>
+            <option value="vivid">vivid</option>
+            <option value="neutral">neutral</option>
+            <option value="clear">clear</option>
+            <option value="deep">deep</option>
+            <option value="light">light</option>
+            <option value="portrait">portrait</option>
+            <option value="landscape">landscape</option>
+            <option value="sunset">sunset</option>
+            <option value="night">night</option>
+            <option value="bw">bw</option>
+            <option value="sepia">sepia</option>
+            <option value="fl">fl</option>
+            <option value="in">in</option>
+            <option value="sh">sh</option>
+          </select>
+          <label class="cam-label" for="cam-pp">PP</label>
+          <select id="cam-pp" class="flat-select">
+            <option value="off" selected>off</option>
+            <option value="pp1">pp1</option>
+            <option value="pp2">pp2</option>
+            <option value="pp3">pp3</option>
+            <option value="pp4">pp4</option>
+            <option value="pp5">pp5</option>
+            <option value="pp6">pp6</option>
+            <option value="pp7">pp7</option>
+            <option value="pp8">pp8</option>
+            <option value="pp9">pp9</option>
+            <option value="pp10">pp10</option>
+            <option value="slog2">slog2</option>
+            <option value="slog3">slog3</option>
+            <option value="hlg">hlg</option>
+          </select>
+        </div>
+
+        <div class="flat-row">
+          <label class="cam-label" for="cam-contrast">对比</label>
+          <input type="range" id="cam-contrast" class="flat-range flat-range-xs" min="-9" max="9" step="1" value="0">
+          <label class="cam-label" for="cam-saturation">饱和</label>
+          <input type="range" id="cam-saturation" class="flat-range flat-range-xs" min="-9" max="9" step="1" value="0">
+          <label class="cam-label" for="cam-highlights">高光</label>
+          <input type="range" id="cam-highlights" class="flat-range flat-range-xs" min="-9" max="9" step="1" value="0">
+          <label class="cam-label" for="cam-shadows">阴影</label>
+          <input type="range" id="cam-shadows" class="flat-range flat-range-xs" min="-9" max="9" step="1" value="0">
+          <label class="cam-label" for="cam-fade">褪色</label>
+          <input type="range" id="cam-fade" class="flat-range flat-range-xs" min="0" max="9" step="1" value="0">
+          <label class="cam-label" for="cam-grain">颗粒</label>
+          <input type="range" id="cam-grain" class="flat-range flat-range-xs" min="0" max="5" step="1" value="0">
+          <input type="text" id="cam-lut-path" class="flat-input flat-input-sm" placeholder=".cube LUT 路径" autocomplete="off">
+          <button type="button" class="flat-btn" id="btn-cam-lut-load">加载LUT</button>
+          <button type="button" class="flat-btn" id="btn-cam-lut-clear">清除LUT</button>
+          <button type="button" class="flat-btn" id="btn-cam-reset">重置参数</button>
+        </div>
       </div>
     </div>
   </main>

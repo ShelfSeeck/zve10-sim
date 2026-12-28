@@ -1,4 +1,4 @@
-import { $, $$, apiGet, updatePressedGroup } from './api.js';
+import { $, $$, apiGet, getCamera, updatePressedGroup } from './api.js';
 
 export function renderProfiles(state, el, profiles) {
   if (!el.profileGroup || !Array.isArray(profiles) || !profiles.length) return;
@@ -305,4 +305,130 @@ export async function pollLogs(state, el, force = false) {
   } catch {
     // Ignore transient poll errors
   }
+}
+
+export function formatCameraStatus(cam) {
+  if (!cam || typeof cam !== 'object') {
+    return {
+      flashText: '闪光就绪',
+      flashReady: true,
+      lastShot: '',
+      evText: '0.0',
+      flashCompText: '0.0',
+      focalText: '24mm',
+      focusDistText: '2.00m',
+      kelvinText: '5500K',
+      abText: '0',
+      gmText: '0',
+    };
+  }
+  const flashReady = cam.flash_ready !== false;
+  const ev = Number(cam.ev_comp ?? 0);
+  const fcomp = Number(cam.flash_comp ?? 0);
+  const focal = Number(cam.focal_mm ?? 24);
+  const fdist = Number(cam.focus_dist_m ?? 2.0);
+  const kelvin = Number(cam.wb_kelvin ?? 5500);
+  const ab = Number(cam.wb_ab ?? 0);
+  const gm = Number(cam.wb_gm ?? 0);
+  return {
+    flashText: flashReady ? '闪光就绪' : '回电中',
+    flashReady,
+    lastShot: cam.last_shot_file || '',
+    evText: `${ev > 0 ? '+' : ''}${ev.toFixed(1)}`,
+    flashCompText: `${fcomp > 0 ? '+' : ''}${fcomp.toFixed(1)}`,
+    focalText: `${Math.round(focal)}mm`,
+    focusDistText: `${fdist.toFixed(2)}m`,
+    kelvinText: `${Math.round(kelvin)}K`,
+    abText: `${ab > 0 ? '+' : ''}${Math.round(ab)}`,
+    gmText: `${gm > 0 ? '+' : ''}${Math.round(gm)}`,
+  };
+}
+
+export function renderCameraDrawer(state, el, cam) {
+  if (!cam || typeof cam !== 'object') return;
+  const fmt = formatCameraStatus(cam);
+
+  if (el.camFlashBadge) {
+    el.camFlashBadge.textContent = fmt.flashText;
+    el.camFlashBadge.classList.toggle('is-on', fmt.flashReady);
+  }
+  if (el.camLastShot && fmt.lastShot) {
+    el.camLastShot.textContent = fmt.lastShot;
+  }
+
+  const setVal = (node, val) => {
+    if (node && val !== undefined && val !== null) node.value = String(val);
+  };
+
+  const setSelectVal = (node, val, formatLabel = null) => {
+    if (!node || val === undefined || val === null) return;
+    const strVal = String(val);
+    if (node.options && typeof node.appendChild === 'function' && typeof document?.createElement === 'function') {
+      const exists = Array.from(node.options).some((opt) => opt.value === strVal);
+      if (!exists) {
+        const opt = document.createElement('option');
+        opt.value = strVal;
+        opt.textContent = formatLabel ? formatLabel(val) : strVal;
+        node.appendChild(opt);
+      }
+    }
+    node.value = strVal;
+  };
+
+  setSelectVal(el.camFlashMode, cam.flash_mode);
+  setVal(el.camFlashComp, cam.flash_comp);
+  if (el.camFlashCompVal) el.camFlashCompVal.textContent = fmt.flashCompText;
+
+  setSelectVal(el.camExpMode, cam.exp_mode);
+  setSelectVal(el.camIso, cam.iso, (v) => (Number(v) === 0 ? 'AUTO' : String(v)));
+  if (el.camShutter && cam.shutter_num && cam.shutter_den) {
+    setSelectVal(
+      el.camShutter,
+      `${cam.shutter_num}/${cam.shutter_den}`,
+      (v) => (v === '1/1' ? '1s' : v),
+    );
+  }
+  setSelectVal(el.camAperture, cam.aperture_x10, (v) => {
+    const f = Number(v) / 10;
+    return `F${f >= 10 ? Math.round(f) : f.toFixed(1)}`;
+  });
+  setVal(el.camEv, cam.ev_comp);
+  if (el.camEvVal) el.camEvVal.textContent = fmt.evText;
+
+  setVal(el.camLens, cam.lens_preset);
+  setVal(el.camFocal, cam.focal_mm);
+  if (el.camFocalVal) el.camFocalVal.textContent = fmt.focalText;
+  setVal(el.camFocusMode, cam.focus_mode);
+  setVal(el.camFocusDist, cam.focus_dist_m);
+  if (el.camFocusDistVal) el.camFocusDistVal.textContent = fmt.focusDistText;
+
+  setVal(el.camWbMode, cam.wb_mode);
+  setVal(el.camWbKelvin, cam.wb_kelvin);
+  if (el.camWbKelvinVal) el.camWbKelvinVal.textContent = fmt.kelvinText;
+  setVal(el.camWbAb, cam.wb_ab);
+  if (el.camWbAbVal) el.camWbAbVal.textContent = fmt.abText;
+  setVal(el.camWbGm, cam.wb_gm);
+  if (el.camWbGmVal) el.camWbGmVal.textContent = fmt.gmText;
+  setVal(el.camStyle, cam.creative_style);
+  setVal(el.camPp, cam.picture_profile);
+
+  setVal(el.camContrast, cam.contrast);
+  setVal(el.camSaturation, cam.saturation);
+  setVal(el.camHighlights, cam.highlights);
+  setVal(el.camShadows, cam.shadows);
+  setVal(el.camFade, cam.fade);
+  setVal(el.camGrain, cam.grain);
+  if (el.camLutPath && typeof cam.lut_name === 'string' && !el.camLutPath.matches?.(':focus')) {
+    el.camLutPath.value = cam.lut_name;
+  }
+}
+
+export async function pollCamera(state, el, force = false) {
+  if (!force && !state.camOpen) return null;
+  const res = await getCamera();
+  if (res?.ok && res.camera) {
+    renderCameraDrawer(state, el, res.camera);
+    return res.camera;
+  }
+  return null;
 }

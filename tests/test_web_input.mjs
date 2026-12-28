@@ -19,9 +19,18 @@ import {
   normalizeTargetSchema,
 } from '../web/js/body_renderer.js';
 import {
+  formatCameraStatus,
+  renderCameraDrawer,
   renderDoctor,
   renderModelRow,
 } from '../web/js/monitor.js';
+import {
+  captureStill,
+  getCamera,
+  setCamera,
+  setCameraLut,
+  triggerFlash,
+} from '../web/js/api.js';
 
 // 1. KeyTransport: multi-source refcounting + 25ms min hold + strict press->release order
 {
@@ -510,6 +519,156 @@ import {
   assert.ok(doctorBox.textContent.includes('[repo] kernel: targets/zve10/zImage (OK)'));
   assert.ok(doctorBox.textContent.includes('[MISSING] a7m4 (CXD90057)'));
   assert.ok(doctorBox.textContent.includes('setup: python3 sim.py resources --target a7m4'));
+}
+
+// 13. api.js camera helpers (200 OK & 404 graceful fallback) + monitor.js camera drawer rendering
+{
+  const prevFetch = globalThis.fetch;
+  const calls = [];
+  try {
+    globalThis.fetch = async (url, opts = {}) => {
+      calls.push({ url, method: opts.method || 'GET', body: opts.body || null });
+      if (url === '/api/camera' && (!opts.method || opts.method === 'GET')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ ok: true, camera: { exp_mode: 'A', iso: 400 } }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true, file: 'DSC00001.JPG', flash_fired: true }),
+      };
+    };
+
+    const g = await getCamera();
+    assert.equal(g.ok, true);
+    assert.equal(g.camera.exp_mode, 'A');
+
+    const s = await setCamera({ wb_kelvin: 6500 });
+    assert.equal(s.ok, true);
+
+    const c = await captureStill();
+    assert.equal(c.file, 'DSC00001.JPG');
+    assert.equal(c.flash_fired, true);
+
+    const f = await triggerFlash('test');
+    assert.equal(f.ok, true);
+
+    const l = await setCameraLut({ clear: true });
+    assert.equal(l.ok, true);
+    assert.equal(calls.length, 5);
+
+    // 404 fallback must be silent & return { ok: false, unsupported: true }
+    globalThis.fetch = async () => ({ ok: false, status: 404, json: async () => ({}) });
+    const g404 = await getCamera();
+    assert.deepEqual(g404, { ok: false, unsupported: true });
+    const s404 = await setCamera({ iso: 800 });
+    assert.deepEqual(s404, { ok: false, unsupported: true });
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+
+  const fmt = formatCameraStatus({
+    flash_ready: false,
+    last_shot_file: 'DSC00007.JPG',
+    ev_comp: 1.3,
+    flash_comp: -0.5,
+    focal_mm: 35,
+    focus_dist_m: 1.25,
+    wb_kelvin: 4200,
+    wb_ab: 2,
+    wb_gm: -1,
+  });
+  assert.equal(fmt.flashText, '回电中');
+  assert.equal(fmt.flashReady, false);
+  assert.equal(fmt.lastShot, 'DSC00007.JPG');
+  assert.equal(fmt.evText, '+1.3');
+  assert.equal(fmt.flashCompText, '-0.5');
+  assert.equal(fmt.focalText, '35mm');
+  assert.equal(fmt.focusDistText, '1.25m');
+  assert.equal(fmt.kelvinText, '4200K');
+  assert.equal(fmt.abText, '+2');
+  assert.equal(fmt.gmText, '-1');
+
+  const makeBadge = () => ({
+    textContent: '',
+    hidden: false,
+    classes: new Set(),
+    classList: {
+      toggle(c, on) {
+        if (on) this._owner.classes.add(c);
+        else this._owner.classes.delete(c);
+      },
+    },
+  });
+  const camFlashBadge = makeBadge();
+  camFlashBadge.classList._owner = camFlashBadge;
+
+  const mockEl = {
+    camFlashBadge,
+    camLastShot: { textContent: '' },
+    camFlashCompVal: { textContent: '' },
+    camEvVal: { textContent: '' },
+    camFocalVal: { textContent: '' },
+    camFocusDistVal: { textContent: '' },
+    camWbKelvinVal: { textContent: '' },
+    camWbAbVal: { textContent: '' },
+    camWbGmVal: { textContent: '' },
+    camExpMode: { value: '' },
+    camShutter: { value: '' },
+    camStyle: { value: '' },
+  };
+  renderCameraDrawer({}, mockEl, {
+    flash_ready: true,
+    last_shot_file: 'DSC00008.JPG',
+    exp_mode: 'M',
+    shutter_num: 1,
+    shutter_den: 500,
+    creative_style: 'fl',
+    ev_comp: -1.0,
+    focal_mm: 50,
+    focus_dist_m: 3.5,
+    wb_kelvin: 6500,
+  });
+  assert.equal(mockEl.camFlashBadge.textContent, '闪光就绪');
+  assert.equal(mockEl.camFlashBadge.classes.has('is-on'), true);
+  assert.equal(mockEl.camLastShot.textContent, 'DSC00008.JPG');
+  assert.equal(mockEl.camExpMode.value, 'M');
+  assert.equal(mockEl.camShutter.value, '1/500');
+  assert.equal(mockEl.camStyle.value, 'fl');
+  assert.equal(mockEl.camEvVal.textContent, '-1.0');
+
+  // Dynamic <option> fallback for non-standard aperture_x10 / shutter / iso
+  const prevDoc2 = globalThis.document;
+  globalThis.document = {
+    createElement: () => ({ value: '', textContent: '' }),
+  };
+  try {
+    const makeSelect = (initialOpts) => ({
+      options: initialOpts.map((v) => ({ value: v, textContent: v })),
+      value: initialOpts[0] || '',
+      appendChild(opt) { this.options.push(opt); },
+    });
+    const dynEl = {
+      camAperture: makeSelect(['14', '35', '56']),
+      camShutter: makeSelect(['1/125', '1/60']),
+      camIso: makeSelect(['0', '100', '400']),
+    };
+    renderCameraDrawer({}, dynEl, {
+      aperture_x10: 50,
+      shutter_num: 1,
+      shutter_den: 100,
+      iso: 640,
+    });
+    assert.equal(dynEl.camAperture.value, '50');
+    assert.equal(dynEl.camAperture.options.at(-1).textContent, 'F5.0');
+    assert.equal(dynEl.camShutter.value, '1/100');
+    assert.equal(dynEl.camIso.value, '640');
+  } finally {
+    globalThis.document = prevDoc2;
+  }
 }
 
 console.log('TEST_WEB_INPUT_PASS');

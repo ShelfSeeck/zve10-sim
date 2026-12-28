@@ -49,3 +49,53 @@ export async function apiGet(url) {
   if (!res.ok) throw await extractHttpError(res);
   return res.json();
 }
+
+async function safeCameraFetch(url, options = {}) {
+  try {
+    const res = await fetch(url, { cache: 'no-store', ...options });
+    if (res.status === 404) return { ok: false, unsupported: true };
+    if (!res.ok) {
+      const err = await extractHttpError(res);
+      return { ok: false, error: err.message };
+    }
+    return await res.json();
+  } catch {
+    return { ok: false, unsupported: true };
+  }
+}
+
+export async function getCamera() {
+  return safeCameraFetch('/api/camera');
+}
+
+export async function setCamera(patch = {}) {
+  return safeCameraFetch('/api/camera', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+  });
+}
+
+export async function captureStill() {
+  return safeCameraFetch('/api/camera/capture', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({}),
+  });
+}
+
+export async function triggerFlash(action = 'test') {
+  return safeCameraFetch('/api/camera/flash', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action }),
+  });
+}
+
+export async function setCameraLut(payload = {}) {
+  return safeCameraFetch('/api/camera/lut', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}

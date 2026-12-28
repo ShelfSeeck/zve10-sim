@@ -95,6 +95,18 @@ class SimHttpClient:
     def reboot(self) -> dict:
         return self._request("POST", "/api/device/reboot", {}, timeout=15.0)
 
+    def get_camera(self, timeout: float = 10.0) -> dict:
+        return self._request("GET", "/api/camera", timeout=timeout)
+
+    def set_camera(self, patch: dict, timeout: float = 10.0) -> dict:
+        return self._request("POST", "/api/camera", patch, timeout=timeout)
+
+    def capture_still(self, timeout: float = 30.0) -> dict:
+        return self._request("POST", "/api/camera/capture", {}, timeout=timeout)
+
+    def trigger_flash(self, action: str = "test", timeout: float = 10.0) -> dict:
+        return self._request("POST", "/api/camera/flash", {"action": action}, timeout=timeout)
+
 
 def _run_sh(client: SimHttpClient, cmd: str, timeout: float = 15.0) -> int:
     res = client.sh(cmd, timeout=timeout)
@@ -264,6 +276,56 @@ def _cmd_reboot(client: SimHttpClient, _args: list[str]) -> int:
     return 0
 
 
+def _parse_kv_value(raw: str):
+    low = raw.lower()
+    if low == "true":
+        return True
+    if low == "false":
+        return False
+    try:
+        return int(raw)
+    except ValueError:
+        pass
+    try:
+        return float(raw)
+    except ValueError:
+        pass
+    return raw
+
+
+def _cmd_camera(client: SimHttpClient, args: list[str]) -> int:
+    if not args:
+        res = client.get_camera()
+        print(json.dumps(res, ensure_ascii=False))
+        return 0 if res.get("ok", True) else 1
+    patch: dict[str, object] = {}
+    for tok in args:
+        if "=" not in tok:
+            print("usage: sim-cam.py camera [key=value ...]", file=sys.stderr)
+            return 2
+        key, val = tok.split("=", 1)
+        if not key:
+            print("usage: sim-cam.py camera [key=value ...]", file=sys.stderr)
+            return 2
+        patch[key] = _parse_kv_value(val)
+    res = client.set_camera(patch)
+    print(json.dumps(res, ensure_ascii=False))
+    return 0 if res.get("ok", True) else 1
+
+
+def _cmd_capture(client: SimHttpClient, _args: list[str]) -> int:
+    res = client.capture_still()
+    print(json.dumps(res, ensure_ascii=False))
+    return 0 if res.get("ok", True) else 1
+
+
+def _cmd_flash(client: SimHttpClient, args: list[str]) -> int:
+    action = args[0] if args else "test"
+    res = client.trigger_flash(action=action)
+    print(json.dumps(res, ensure_ascii=False))
+    return 0 if res.get("ok", True) else 1
+
+
 COMMANDS: dict[str, Callable[[SimHttpClient, list[str]], int]] = {
     "sh": _cmd_sh,
     "put": _cmd_put,
@@ -278,6 +340,9 @@ COMMANDS: dict[str, Callable[[SimHttpClient, list[str]], int]] = {
     "doctor": _cmd_doctor,
     "wait": _cmd_wait,
     "reboot": _cmd_reboot,
+    "camera": _cmd_camera,
+    "capture": _cmd_capture,
+    "flash": _cmd_flash,
 }
 
 
@@ -354,7 +419,7 @@ def main() -> int:
             except Exception:
                 pass
     if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help", "help"):
-        print("usage: sim-cam.py <sh|put|get|cat|ls|rm|ps|dmesg|info|models|doctor|wait|reboot|rpc> [args...]")
+        print("usage: sim-cam.py <sh|put|get|cat|ls|rm|ps|dmesg|info|models|doctor|wait|reboot|camera|capture|flash|rpc> [args...]")
         return 0
     client = SimHttpClient()
     subcmd = sys.argv[1]

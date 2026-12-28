@@ -58,7 +58,16 @@ python3 sim.py --lang cn --factory-reset --port 8750
 | `Q` / `E` | 背面控制拨轮 `-1` / `+1` |
 | `[` / `]` | 机顶拨盘 `-1` / `+1` |
 
-底部扁平控制条提供辅助仿真项：取景背景（`实景/色卡/亮天/纯黑`）、温度预设（`常温/告警/红温`）、曝光模式（`P/A/S/M`）、180° 翻转、`REC` 录像态、中/日语切换、外置 `.so` 快捷挂载、重启、出厂复位、截图（保存至 `output/screenshots/`）以及日志抽屉。
+底部扁平控制条提供辅助仿真项：取景背景（`实景/色卡/亮天/纯黑`）、温度预设（`常温/告警/红温`）、曝光模式（`P/A/S/M`）、180° 翻转、`REC` 录像态、中/日语切换、外置 `.so` 快捷挂载、重启、出厂复位、截图（保存至 `output/screenshots/`）、日志抽屉、资源体检抽屉以及可折叠的 **成像**（虚拟成像栈）抽屉。
+
+### 虚拟成像栈（`成像` 抽屉）
+
+点击底部控制条的 **成像** 按钮可展开或收起扁平无边框成像参数面板：
+
+- **拍摄与闪光**：点击 `拍摄 (S2)` 触发全按快门并向虚拟 SD 卡 `DCIM/100MSDCF/` 写入带完整 EXIF 的 `DSCxxxxx.JPG`；支持 `测试闪光`、闪光模式（`off`/`auto`/`fill`/`slow`/`rear`/`wireless`）、闪光补偿（`-3..+3 EV`），并实时显示 `闪光就绪`/`回电中` 状态。
+- **曝光参数**：支持 `AUTO`/`P`/`A`/`S`/`M`、ISO（`AUTO` 或 `100..25600`）、快门（`1/4000..1s`）、光圈（`F1.4..F22`）及 EV 补偿（`-3.0..+3.0`）。
+- **镜头与对焦**：切换镜头预设（`sel1650`、`sel35f18`、`sel50f18`、`sel2470gm`）、调节焦距（mm）、对焦模式（`af-s`/`af-c`/`mf`）及对焦距离（`0.25m..10m`）。
+- **白平衡、滤镜与 3D LUT**：调节白平衡模式（`auto`..`custom`）、色温（`2500..9900K`）、`AB`/`GM` 偏移（`-9..+9`）、创意风格（`std`、`vivid`、`bw`、`sepia`、`fl`、`in`、`sh` 等）、图像配置（`off`、`pp1..pp10`、`slog2`、`slog3`、`hlg`）、对比度/饱和度/高光/阴影/褪色/颗粒微调，以及加载或清除 `.cube` 3D LUT。
 
 ## 3. 外置插件测试闭环（原生 `bootin.elf` 加载）
 
@@ -93,9 +102,9 @@ python3 sim.py --lang cn --factory-reset --port 8750
 
 ## 4. `bin/sim-cam.py` 与 HTTP API 速查
 
-- **`bin/sim-cam.py` 子命令**：`sh [-t <秒>] <命令>`、`put <本地> <远端>`、`get <远端> [本地]`、`cat`、`ls`、`rm`、`ps`、`dmesg`、`info`、`models`、`doctor [--model <id>]`、`wait [超时秒数]`、`reboot`、`rpc`。
-- **HTTP `GET` 接口**：`/api/state`、`/api/logs`、`/api/targets`、`/api/target/schema`、`/api/doctor`、`/api/frame.jpg`、`/api/frame.png`（加 `?raw=1` 取透明 RGBA UI 图层）、`/api/stream`（MJPEG 实时流）。
-- **HTTP `POST` 接口**：`/api/power`、`/api/key`、`/api/dial`、`/api/touch`、`/api/sim`、`/api/reload`、`/api/target/switch`、`/api/mode`、`/api/sd`、`/api/cmos`、`/api/screenshot`、`/api/device/{sh,put,get,reboot,factory_reset}`。
+- **`bin/sim-cam.py` 子命令**：`sh [-t <秒>] <命令>`、`put <本地> <远端>`、`get <远端> [本地]`、`cat`、`ls`、`rm`、`ps`、`dmesg`、`info`、`models`、`doctor [--model <id>]`、`wait [超时秒数]`、`reboot`、`camera [k=v ...]`、`capture`、`flash [test|fire|charge]`、`rpc`。
+- **HTTP `GET` 接口**：`/api/state`、`/api/logs`、`/api/targets`、`/api/target/schema`、`/api/doctor`、`/api/camera`、`/api/frame.jpg`、`/api/frame.png`（加 `?raw=1` 取透明 RGBA UI 图层）、`/api/stream`（MJPEG 实时流）。
+- **HTTP `POST` 接口**：`/api/power`、`/api/key`、`/api/dial`、`/api/touch`、`/api/sim`、`/api/reload`、`/api/target/switch`、`/api/mode`、`/api/sd`、`/api/cmos`、`/api/camera`、`/api/camera/capture`、`/api/camera/flash`、`/api/camera/lut`、`/api/screenshot`、`/api/device/{sh,put,get,reboot,factory_reset}`。
 
 ## 5. 真机仿真边界（真实运行 vs. 软件桩）
 

@@ -19,7 +19,14 @@ English | [简体中文](development.zh-CN.md)
 - **External CLI Adapter (`bin/sim-cam.py`)**:
   - Single-file zero-dependency `camtool` adapter built around `SimHttpClient` and a table-driven command dispatcher.
 
-## 2. Guest Process Injection & Isolation Rules
+## 2. Framework Genericity & Zero Plugin-Specific Coupling
+
+1. **Generic Sony Hardware & Firmware Only**: Repository code (`simcore/`, `c-harness/`, `targets/`, `web/`) simulates only generic Sony camera hardware and official firmware interfaces (exposure, optics, flash, WB, Creative Style/Picture Profile, standard `.cube` LUT, EXIF capture, generic Sony FSYS/ViewModel/Input/VDF stubs).
+2. **Zero Third-Party Plugin Customization**: Never merge third-party plugin private SHM protocols, magic numbers, plugin-specific UI badges/switches, or hardcoded plugin memory-patch signatures into this repository.
+3. **Black-Box External Testing Boundary**: External plugins are mounted exclusively at runtime (`--plugin`, `--sd-overlay`, `--fs-overlay`). When testing reveals a failure, only supplement missing generic Sony firmware/hardware interfaces — never add workarounds or hooks tailored to a specific plugin; if the generic interface is complete, treat remaining failures as plugin bugs.
+4. **Repo vs. External Resource Boundary**: Never commit firmware dumps, third-party binaries, hardcoded local paths, or references to external private repositories.
+
+## 3. Guest Process Injection & Isolation Rules
 
 Understanding which guest process is injected avoids subtle deadlocks:
 
@@ -35,7 +42,7 @@ Understanding which guest process is injected avoids subtle deadlocks:
    - `open`/`open64` intercept returns `EBUSY` for `/dev/ttyAM0` so Sony's `libosal_ulogio.so` cannot contend with `sim_transport_main` (which uses `SYS_open`).
    - `cam_sim.h` stubs `VdfCh::getPanelOut` and `DataflowInfraCh::sndRcvAsyncDataflowMsg`, and `ui-observe-sim.c` frees `osal_snd_msg` messages on VDF DSP queue `0x0059000e` to prevent UI deadlocks when closing `MENU`.
 
-## 3. Module-by-Module Development & Verification Workflow
+## 4. Module-by-Module Development & Verification Workflow
 
 | Area Changed | Build / Lint Command | Verification |
 |---|---|---|
@@ -54,7 +61,7 @@ All camera body controls live as reusable primitives in `web/js/hardware_control
 
 To add a new physical control, place its hotspot in `web/index.html` and register it declaratively in `web/js/input.js` via `controller.register(...)`—avoid adding standalone pointer globals.
 
-## 4. Updating `third_party/zve10-qemu` Submodule
+## 5. Updating `third_party/zve10-qemu` Submodule
 
 ```bash
 git -C third_party/zve10-qemu fetch origin
@@ -66,7 +73,7 @@ git add third_party/zve10-qemu
 
 Remember that `third_party/zve10-qemu/work/` is git-ignored; verify `git -C third_party/zve10-qemu status -s` stays empty.
 
-## 5. Common Troubleshooting
+## 6. Common Troubleshooting
 
 - **`verify_arm_abi.py` fails with `forbidden GLIBC versions`**: Your `ARM_CC` links symbols newer than `GLIBC_2.11`. Point `ARM_CC` to a GLIBC 2.11-compatible ARMv7 soft-float toolchain.
 - **Missing `qemu-system-arm` or `Image`**: Ensure `third_party/zve10-qemu/work/` is built (or set `ZVE10_QEMU_DIR`).
@@ -74,7 +81,7 @@ Remember that `third_party/zve10-qemu/work/` is git-ignored; verify `git -C thir
 - **Browser shows stale JS/HTML after editing `web/`**: Perform a hard reload; all `/js/*.js`, `/app.js`, and `/style.css` routes serve `Cache-Control: no-cache`.
 - **Inspecting QEMU boot errors**: Check `work/qemu-stderr.log` and the web UI Logs drawer (`/api/logs`).
 
-## 6. Authoritative Technical References
+## 7. Authoritative Technical References
 
 - **QEMU Monitor Protocol (QMP)**: [QEMU QMP Reference Manual](https://www.qemu.org/docs/master/interop/qemu-qmp-ref.html)
 - **QEMU ARM System Emulation**: [QEMU ARM Target Documentation](https://www.qemu.org/docs/master/system/target-arm.html)

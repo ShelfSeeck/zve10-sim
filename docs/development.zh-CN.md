@@ -19,7 +19,14 @@
 - **外部 CLI 适配器（`bin/sim-cam.py`）**：
   - 零第三方依赖单文件工具，基于 `SimHttpClient` 与表驱动命令分发实现 `camtool` 接口。
 
-## 2. 客体进程注入与隔离原则
+## 2. 框架通用性与零插件耦合规范
+
+1. **仅模拟通用索尼硬件与原厂固件接口**：仓库代码（`simcore/`、`c-harness/`、`targets/`、`web/`）只实现通用索尼相机硬件与官方固件接口（曝光、光学/对焦、闪光、白平衡、创意风格/图像配置、标准 `.cube` LUT、EXIF 拍摄，以及通用索尼 FSYS/ViewModel/Input/VDF 桩）。
+2. **严禁引入第三方插件专属定制**：不得向本仓库合入任何第三方插件的私有 SHM 协议、魔数、插件专属界面徽章/开关或硬编码插件内存补丁签名。
+3. **黑盒外部测试边界**：外部插件仅在运行时通过 `--plugin`、`--sd-overlay`、`--fs-overlay` 挂载。测试中如发现失败，仅允许补充缺失的通用索尼固件/硬件接口，严禁针对特定插件编写绕过或专用钩子；若通用接口已完备，剩余失败按插件侧缺陷处理。
+4. **仓库与外部资源边界**：严禁提交固件镜像、第三方二进制、硬编码本机路径或外部私有仓库引用。
+
+## 3. 客体进程注入与隔离原则
 
 明确客体机内的注入边界，能避开绝大多数底层死锁：
 
@@ -35,7 +42,7 @@
    - `open`/`open64` 拦截对 `/dev/ttyAM0` 返回 `EBUSY`，防止原厂 `libosal_ulogio.so` 与 `sim_transport_main`（走 `SYS_open`）争抢串口；
    - `cam_sim.h` 拦截 `VdfCh::getPanelOut` 与 `DataflowInfraCh::sndRcvAsyncDataflowMsg`，`ui-observe-sim.c` 立即释放 VDF DSP 队列 `0x0059000e` 上的消息，彻底解决关闭 `MENU` 时的 UI 线程死锁与 `vpool` 耗尽。
 
-## 3. 分模块改动与验证闭环
+## 4. 分模块改动与验证闭环
 
 | 改动模块 | 编译 / 检查命令 | 验证方式 |
 |---|---|---|
@@ -54,7 +61,7 @@
 
 新增机身按键或旋钮时，只需在 `web/index.html` 放置热区，并在 `web/js/input.js` 中通过 `controller.register(...)` 声明式接入，不要在外部散落独立的指针状态变量。
 
-## 4. 升级 `third_party/zve10-qemu` Submodule
+## 5. 升级 `third_party/zve10-qemu` Submodule
 
 ```bash
 git -C third_party/zve10-qemu fetch origin
@@ -66,7 +73,7 @@ git add third_party/zve10-qemu
 
 `third_party/zve10-qemu/work/` 被上游 `.gitignore` 忽略，升级后确认 `git -C third_party/zve10-qemu status -s` 为空即可。
 
-## 5. 常见问题排查
+## 6. 常见问题排查
 
 - **`verify_arm_abi.py` 报错 `forbidden GLIBC versions`**：当前 `ARM_CC` 引入了高于 `GLIBC_2.11` 的符号，请切换为兼容 GLIBC 2.11 的 ARMv7 软浮点工具链。
 - **找不到 `qemu-system-arm` 或 `Image`**：确认已在 `third_party/zve10-qemu/work/` 完成首次构建，或显式设置 `ZVE10_QEMU_DIR`。
@@ -74,7 +81,7 @@ git add third_party/zve10-qemu
 - **改完 `web/` 浏览器样式或脚本没生效**：强制刷新即可，`/js/*.js`、`/app.js` 与 `/style.css` 默认返回 `Cache-Control: no-cache`。
 - **排查启动异常**：优先查看 `work/qemu-stderr.log` 以及网页日志抽屉（`/api/logs`）。
 
-## 6. 权威技术参考
+## 7. 权威技术参考
 
 - **QEMU 监控协议（QMP）**：[QEMU QMP Reference Manual](https://www.qemu.org/docs/master/interop/qemu-qmp-ref.html)
 - **QEMU ARM 系统仿真文档**：[QEMU ARM Target Documentation](https://www.qemu.org/docs/master/system/target-arm.html)
