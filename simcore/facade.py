@@ -29,22 +29,8 @@ from .qmp import QmpClient
 from .resources import ResourceManager, validate_override_path
 from .serial_bus import SerialBus
 from .storage import StorageManager
-from .target_base import CameraTargetAdapter, PreflightResult, TargetManifest
+from .target_base import CameraTargetAdapter, PreflightResult
 from .targets import TargetRegistry
-
-
-def _fallback_zve10_manifest() -> TargetManifest:
-    return TargetManifest.from_dict(
-        {
-            "id": "zve10",
-            "name": "Sony ZV-E10",
-            "model_code": "ILCE-ZV-E10",
-            "generation": "gen1_astra",
-            "soc": "CXD90045",
-            "arch": "armv7",
-            "firmware": "2.03",
-        }
-    )
 
 
 class SimFacade:
@@ -77,8 +63,6 @@ class SimFacade:
 
         self._resource_manager = resource_manager or ResourceManager(root=ROOT)
         self._registry = registry or TargetRegistry(root=ROOT, resource_manager=self._resource_manager)
-        if not self._registry.has("zve10"):
-            self._registry.register_manifest(_fallback_zve10_manifest())
         self._resource_overrides: dict[str, str] = {
             str(k): validate_override_path(str(v))
             for k, v in (resource_overrides or {}).items()
@@ -149,19 +133,28 @@ class SimFacade:
         if cmos_image:
             self.set_cmos_image(path=cmos_image)
 
+    def _merge_boot_artifacts(
+        self,
+        cpio_path: Path | None,
+        boot_artifacts: dict[str, Any] | None,
+        pf: PreflightResult,
+    ) -> dict[str, Any]:
+        artifacts = dict(boot_artifacts) if boot_artifacts is not None else dict(self._boot_artifacts)
+        if cpio_path is not None:
+            artifacts["cpio"] = cpio_path
+        if not artifacts.get("qemu_bin") and pf.resolved.get("qemu_bin"):
+            artifacts["qemu_bin"] = pf.resolved["qemu_bin"]
+        if not artifacts.get("kernel_img") and pf.resolved.get("kernel_img"):
+            artifacts["kernel_img"] = pf.resolved["kernel_img"]
+        up_val = pf.resolved.get("upstream_dir") or pf.upstream_dir
+        if not artifacts.get("upstream_dir") and up_val:
+            artifacts["upstream_dir"] = up_val
+        return artifacts
+
     def _build_qemu_process(self, adapter: CameraTargetAdapter) -> QemuProcess:
         def _cmd_builder(cpio: Path | None, nand: Path | None) -> list[str]:
             del nand
-            artifacts = dict(self._boot_artifacts)
-            if cpio is not None:
-                artifacts["cpio"] = cpio
-            if "qemu_bin" not in artifacts and self.preflight_result.resolved.get("qemu_bin"):
-                artifacts["qemu_bin"] = self.preflight_result.resolved["qemu_bin"]
-            if "kernel_img" not in artifacts and self.preflight_result.resolved.get("kernel_img"):
-                artifacts["kernel_img"] = self.preflight_result.resolved["kernel_img"]
-            up_val = self.preflight_result.resolved.get("upstream_dir") or self.preflight_result.upstream_dir
-            if "upstream_dir" not in artifacts and up_val:
-                artifacts["upstream_dir"] = up_val
+            artifacts = self._merge_boot_artifacts(cpio, None, self.preflight_result)
             return adapter.build_qemu_command(
                 artifacts,
                 qmp_sock=adapter.qmp_sock,
@@ -545,16 +538,7 @@ class SimFacade:
             self._reset_runtime_state(clear_logs=False)
             with self._lock:
                 gen = self._gen
-            artifacts = dict(boot_artifacts) if boot_artifacts is not None else dict(self._boot_artifacts)
-            if cpio_path is not None:
-                artifacts["cpio"] = cpio_path
-            if "qemu_bin" not in artifacts and pf.resolved.get("qemu_bin"):
-                artifacts["qemu_bin"] = pf.resolved["qemu_bin"]
-            if "kernel_img" not in artifacts and pf.resolved.get("kernel_img"):
-                artifacts["kernel_img"] = pf.resolved["kernel_img"]
-            up_val = pf.resolved.get("upstream_dir") or pf.upstream_dir
-            if "upstream_dir" not in artifacts and up_val:
-                artifacts["upstream_dir"] = up_val
+            artifacts = self._merge_boot_artifacts(cpio_path, boot_artifacts, pf)
             self._boot_artifacts = artifacts
 
             cmd = self.adapter.build_qemu_command(
@@ -586,30 +570,6 @@ class SimFacade:
                 if expected_op_seq is not None and expected_op_seq != self._op_seq:
                     return
 
-            if self.adapter.is_legacy_zve10:
-                try:
-                    self._storage.ensure_nand(
-                        lang=opts.lang,
-                        force_reset=force_reset_nand,
-                        sd_overlay=opts.sd_overlay or None,
-                    )
-                    cpio = self._storage.stage(opts)
-                except FileNotFoundError as exc:
-                    self._refresh_preflight()
-                    with self._lock:
-                        self.preflight_ok = False
-                        self.ready = False
-                        self.booting = False
-                    self.harness_log.append(f"[sim] staging resource missing: {exc}")
-                    return
-                with self._lock:
-                    if self._stop_all or not self.powered:
-                        return
-                    if expected_op_seq is not None and expected_op_seq != self._op_seq:
-                        return
-                self._launch_qemu(cpio)
-                return
-
             pf = self._refresh_preflight()
             if not pf.ok:
                 with self._lock:
@@ -617,7 +577,16 @@ class SimFacade:
                     self.booting = False
                 self.harness_log.append(f"[sim] preflight failed for {self.model_id}: {pf.error}")
                 return
-            artifacts = self.adapter.prepare_boot(opts, self._storage, pf, force_reset_nand=force_reset_nand)
+            try:
+                artifacts = self.adapter.prepare_boot(opts, self._storage, pf, force_reset_nand=force_reset_nand)
+            except FileNotFoundError as exc:
+                self._refresh_preflight()
+                with self._lock:
+                    self.preflight_ok = False
+                    self.ready = False
+                    self.booting = False
+                self.harness_log.append(f"[sim] staging resource missing: {exc}")
+                return
             with self._lock:
                 if self._stop_all or not self.powered:
                     return
@@ -1258,6 +1227,3 @@ class SimFacade:
                 "log_status": dict(self.log_status),
                 "camera_summary": self._camera.get_summary(),
             }
-
-
-SimController = SimFacade

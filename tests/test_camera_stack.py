@@ -518,6 +518,7 @@ class CameraHttpAndSerialTests(unittest.TestCase):
                     "soc": "CXD90045",
                     "arch": "armv7",
                     "firmware": "2.03",
+                    "boot": {"avcam_addr": "0x035C6000"},
                 }
             )
             adapter = Gen1AstraAdapter(manifest, root=tmp)

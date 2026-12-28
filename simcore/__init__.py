@@ -1,6 +1,6 @@
 """Multi-camera Sony QEMU simulator core package."""
 from .cli import main
-from .facade import SimController, SimFacade
+from .facade import SimFacade
 from .gen_adapters import Gen1AstraAdapter, Gen2BionzXrAdapter, Gen3BionzXr2Adapter
 from .http_api import FastHTTPServer, make_handler
 from .qmp import QmpClient
@@ -31,7 +31,6 @@ __all__ = [
     "QmpClient",
     "ResourceManager",
     "ResourceRequirement",
-    "SimController",
     "SimFacade",
     "TargetCapabilities",
     "TargetManifest",

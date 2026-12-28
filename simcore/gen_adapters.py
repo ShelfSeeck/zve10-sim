@@ -20,9 +20,14 @@ from .capture import (
     QmpPhysFrameSource,
     QmpScreendumpSource,
 )
-from .config import BootOptions, CMDLINE, KERNEL_IMG, QEMU_BIN, ROOT, validate_uart_token
+from .config import BootOptions, ROOT, validate_uart_token
 from .resources import validate_override_path
 from .target_base import CameraTargetAdapter, FirmwareFault, PreflightResult, TargetManifest
+
+_DEFAULT_GEN1_CMDLINE = (
+    "console=ttyAM0,115200n8 cfg.uart=1 lpj=12000000 mem=1G@0 memrsv=0x1A5E000@0x02E68000 "
+    "memrsv=128M@0x20000000:uc memrsv=128K@0x1ff00000 rdinit=/init loglevel=3"
+)
 
 # Gen2 BIONZ XR (CXD90057) shared protocol constants
 MEMFD_OFFSET = FAST_SHM_MEMFD_OFFSET  # 0x3DE100000
@@ -297,8 +302,10 @@ class Gen1AstraAdapter(CameraTargetAdapter):
 
     @property
     def harness_bin_dir(self) -> Path:
-        if self.is_legacy_zve10:
-            return self.root / "work" / "bin"
+        raw = self.manifest.boot.get("harness_bin_dir")
+        if raw:
+            p = Path(str(raw))
+            return p if p.is_absolute() else (self.root / p)
         per_model = self.root / "work" / "bin" / self.target_id
         return per_model if per_model.is_dir() else (self.root / "work" / "bin")
 
@@ -333,8 +340,8 @@ class Gen1AstraAdapter(CameraTargetAdapter):
         cpio = storage.stage(opts)
         artifacts = {
             "cpio": cpio,
-            "qemu_bin": preflight.resolved.get("qemu_bin") or QEMU_BIN,
-            "kernel_img": preflight.resolved.get("kernel_img") or KERNEL_IMG,
+            "qemu_bin": preflight.resolved.get("qemu_bin") or "",
+            "kernel_img": preflight.resolved.get("kernel_img") or "",
             "upstream_dir": up_str,
         }
         self.boot_artifacts = artifacts
@@ -354,9 +361,13 @@ class Gen1AstraAdapter(CameraTargetAdapter):
         smp = int(qcfg.get("smp", 1))
         ram_mb = int(qcfg.get("ram_mb", 1024))
         tb_size = int(qcfg.get("tb_size", 512))
-        cmdline = str(qcfg.get("cmdline") or CMDLINE)
-        qemu_bin = str(boot_artifacts.get("qemu_bin") or QEMU_BIN)
-        kernel_img = str(boot_artifacts.get("kernel_img") or KERNEL_IMG)
+        cmdline = str(qcfg.get("cmdline") or _DEFAULT_GEN1_CMDLINE)
+        qemu_bin = str(boot_artifacts.get("qemu_bin") or "").strip()
+        kernel_img = str(boot_artifacts.get("kernel_img") or "").strip()
+        if not qemu_bin:
+            raise RuntimeError(f"Missing qemu_bin in boot artifacts for {self.target_id}")
+        if not kernel_img:
+            raise RuntimeError(f"Missing kernel_img in boot artifacts for {self.target_id}")
         cpio_path = boot_artifacts.get("cpio")
 
         cmd = [
@@ -376,8 +387,6 @@ class Gen1AstraAdapter(CameraTargetAdapter):
         avcam_addr: int | None = None
         if raw_avcam_addr is not None:
             avcam_addr = int(raw_avcam_addr, 0) if isinstance(raw_avcam_addr, str) else int(raw_avcam_addr)
-        elif self.target_id == "zve10":
-            avcam_addr = 0x035C6000
 
         avcam_path: Path | None = None
         if boot_artifacts.get("avcam_bin"):

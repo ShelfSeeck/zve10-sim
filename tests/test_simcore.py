@@ -42,6 +42,7 @@ from simcore.http_api import FastHTTPServer, make_handler
 from simcore.input_bridge import InputBridge
 from simcore.serial_bus import SerialBus
 from simcore.storage import StorageManager
+from simcore.target_base import PreflightResult
 
 
 class ConfigValidationTests(unittest.TestCase):
@@ -582,9 +583,10 @@ class FacadeAndHttpTests(unittest.TestCase):
     def test_op_seq_prevents_gen_swallow_and_cancels_on_power_off(self) -> None:
         facade = SimFacade([ProfileConfig(id="stock", label="原厂")], BootOptions())
         launched: list[str] = []
+        facade._refresh_preflight = lambda: PreflightResult(ok=True, target_id="zve10")  # type: ignore[method-assign]
         facade._storage.ensure_nand = lambda **kw: Path("/tmp/nand")  # type: ignore[method-assign]
         facade._storage.stage = lambda opts: Path(f"/tmp/{opts.profile_id}.cpio")  # type: ignore[method-assign]
-        facade._launch_qemu = lambda cpio: launched.append(cpio.name)  # type: ignore[method-assign]
+        facade._launch_qemu = lambda cpio, boot_artifacts=None: launched.append(cpio.name)  # type: ignore[method-assign]
 
         # 1. In-flight _stop_qemu bumps _gen; a queued request with matching _op_seq is NOT dropped
         facade._op_seq = 5

@@ -132,7 +132,15 @@ class TargetRegistryAndSchemaTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             (root / "targets").mkdir()
-            _write_synthetic_pack(root / "targets", "zve10", "gen1_astra", "CXD90045", "armv7", [])
+            _write_synthetic_pack(
+                root / "targets",
+                "zve10",
+                "gen1_astra",
+                "CXD90045",
+                "armv7",
+                [],
+                extra={"boot": {"work_dir": "work", "shm_prefix": "zve10_sim"}},
+            )
             _write_synthetic_pack(root / "targets", "a7m4", "gen2_bionz_xr", "CXD90057", "aarch64", [])
             _write_synthetic_pack(
                 root / "targets",

@@ -373,18 +373,20 @@ class CameraTargetAdapter:
         return self.manifest.id
 
     @property
-    def is_legacy_zve10(self) -> bool:
-        return self.manifest.id == "zve10"
-
-    @property
     def display(self) -> DisplaySpec:
         return self.manifest.display
 
     @property
     def work_dir(self) -> Path:
-        if self.is_legacy_zve10:
-            return self.root / "work"
+        raw = self.manifest.boot.get("work_dir")
+        if raw:
+            p = Path(str(raw))
+            return p if p.is_absolute() else (self.root / p)
         return self.root / "work" / "models" / self.manifest.id
+
+    @property
+    def shm_prefix(self) -> str:
+        return str(self.manifest.boot.get("shm_prefix") or f"sony_sim_{self.manifest.id}")
 
     @property
     def qmp_sock(self) -> Path:
@@ -404,15 +406,11 @@ class CameraTargetAdapter:
 
     @property
     def shm_ram(self) -> Path:
-        if self.is_legacy_zve10:
-            return Path("/dev/shm/zve10_sim_ram.bin")
-        return Path(f"/dev/shm/sony_sim_{self.manifest.id}_ram.bin")
+        return Path(f"/dev/shm/{self.shm_prefix}_ram.bin")
 
     @property
     def shm_page(self) -> Path:
-        if self.is_legacy_zve10:
-            return Path("/dev/shm/zve10_sim_page.bin")
-        return Path(f"/dev/shm/sony_sim_{self.manifest.id}_page.bin")
+        return Path(f"/dev/shm/{self.shm_prefix}_page.bin")
 
     @property
     def ram_size(self) -> int:

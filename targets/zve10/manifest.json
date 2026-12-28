@@ -52,6 +52,10 @@
   },
   "boot": {
     "exception_policy": "auto_escape",
+    "work_dir": "work",
+    "shm_prefix": "zve10_sim",
+    "harness_bin_dir": "work/bin",
+    "avcam_addr": "0x035C6000",
     "patch_imdb": true,
     "backup_bins": {
       "cn": "work/unpacked/firmware.tar_unpacked/0110_backup/SYSASTRA-DSLR/RK/CX88701_CN1.bin",

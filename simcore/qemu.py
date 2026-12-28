@@ -6,7 +6,7 @@ import subprocess
 import threading
 from typing import Callable
 
-from .config import CMDLINE, KERNEL_IMG, QEMU_BIN, ROOT, SHM_RAM
+from .config import ROOT, SHM_RAM
 
 CommandBuilder = Callable[[Path | None, Path | None], list[str]]
 
@@ -33,22 +33,9 @@ class QemuProcess:
             self._command_builder = builder
 
     def build_command(self, cpio_path: Path | None, nand_path: Path | None = None) -> list[str]:
-        if self._command_builder is not None:
-            return self._command_builder(cpio_path, nand_path)
-        del nand_path
-        return [
-            QEMU_BIN,
-            "-M", "zve10,memory-backend=zve10ram",
-            "-cpu", "cortex-a9", "-smp", "1", "-m", "1024",
-            "-object", f"memory-backend-file,id=zve10ram,size=1024M,mem-path={self.shm_ram},share=on",
-            "-accel", "tcg,tb-size=512",
-            "-kernel", KERNEL_IMG,
-            "-initrd", str(cpio_path),
-            "-append", CMDLINE,
-            "-display", "none", "-monitor", "none", "-no-reboot",
-            "-qmp", f"unix:{self.qmp_sock},server=on,wait=off",
-            "-serial", f"unix:{self.ser_sock},server=on,wait=off",
-        ]
+        if self._command_builder is None:
+            raise RuntimeError("QemuProcess requires a command_builder or explicit cmd")
+        return self._command_builder(cpio_path, nand_path)
 
     def start(
         self,

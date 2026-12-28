@@ -3,31 +3,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import json
-import os
 from pathlib import Path
 import re
 from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
-
-
-def resolve_zve10_qemu_dir(root: Path = ROOT) -> Path:
-    env_dir = os.environ.get("ZVE10_QEMU_DIR")
-    if env_dir:
-        return Path(env_dir)
-    sub_dir = root / "third_party" / "zve10-qemu"
-    if sub_dir.is_dir():
-        return sub_dir
-    return root.parent / "zve10-qemu"
-
-
-ZVE10_QEMU_DIR = resolve_zve10_qemu_dir()
-QEMU_BIN = os.environ.get("ZVE10_QEMU_BIN", str(ZVE10_QEMU_DIR / "work/qemu-src/build-zve10/qemu-system-arm"))
-KERNEL_IMG = os.environ.get("ZVE10_KERNEL", str(ZVE10_QEMU_DIR / "work/kbuild-ui/arch/arm/boot/Image"))
-CMDLINE = (
-    "console=ttyAM0,115200n8 cfg.uart=1 lpj=12000000 mem=1G@0 memrsv=0x1A5E000@0x02E68000 "
-    "memrsv=128M@0x20000000:uc memrsv=128K@0x1ff00000 rdinit=/init loglevel=3"
-)
 SHM_FB = Path("/dev/shm/zve10_sim_page.bin")
 SHM_RAM = Path("/dev/shm/zve10_sim_ram.bin")
 RAM_SIZE = 1024 * 1024 * 1024
