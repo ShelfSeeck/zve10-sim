@@ -1,4 +1,5 @@
 /* Fast ARMv7-TCG optimized Gemini software rasterizer (local copy for zve10-sim).
+ * Adapted from chocotan/zve10-qemu (Copyright (c) 2026 chocotan, MIT License).
  * Preserves exact pixel math of zve10-qemu/source/ui/ui-gemini-raster.h while
  * eliminating per-pixel software double-precision FP, Morton bit-twiddling,
  * integer division, and redundant read-modify-writes on transparent/opaque pixels.

@@ -1,3 +1,6 @@
+/* Adapted from chocotan/zve10-qemu (source/ui/ui-observe.c).
+ * Upstream Copyright (c) 2026 chocotan (MIT License; see THIRD-PARTY.md).
+ */
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>

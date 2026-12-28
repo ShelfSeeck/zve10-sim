@@ -64,8 +64,9 @@ make test-e2e  # 端到端 QEMU 启动、菜单、开关机与持久化回归
 | 使用流程、控制台、插件闭环与仿真边界 | [docs/usage.zh-CN.md](docs/usage.zh-CN.md) | [docs/usage.md](docs/usage.md) |
 | 架构原理、客体注入与开发维护流程 | [docs/development.zh-CN.md](docs/development.zh-CN.md) | [docs/development.md](docs/development.md) |
 
-## 致谢与愿景
+## 致谢、愿景与许可证
 
 - 衷心致谢上游项目 [`chocotan/zve10-qemu`](https://github.com/chocotan/zve10-qemu)，提供了 ZV-E10 QEMU 机型模型、Linux 3.0.27 内核适配、固件解包流程与初始 UI 光栅化基础。
 - 感谢 Sony 相机逆向与开源社区生态（包括 `fwtool.py`、`camtool` / PMCA 工具链以及各类社区相机插件项目）带来的思路、协议参考与灵感。
-- 希望这个虚拟真机测试台能为 Sony 相机插件开发与固件探索的日常 coding 及 vibe coding 带来实实在在的便利，让大家无需反复插拔或折腾真机，就能随时迭代、实测和验证想法。
+- **愿景**：希望这个虚拟真机测试台能为 Sony 相机插件开发与固件探索的日常 coding 及 vibe coding 带来实实在在的便利，无需反复插拔或折腾真机即可随时验证想法。当前仅将 **Sony ZV-E10（一代，FW 2.03）** 作为唯一实测支持机型；但宿主机编排层（`simcore/`）、硬件按键框架（`web/js/hardware_controls.js`）与 `sim-cam.py` 接口在设计上保持了较高通用性，远期愿景是在具备上游 QEMU 与固件基座时逐步兼容更多 Sony 机型*（仅为远期方向，当前暂未实现）*。
+- **许可证**：本仓库原创代码、脚本与文档采用 [MIT 许可证](LICENSE)。`c-harness/` 中衍生自上游的 UI/底座文件版权归属详见 [THIRD-PARTY.md](THIRD-PARTY.md)；`third_party/zve10-qemu` submodule 内的第三方组件（含 QEMU 与 Linux 内核补丁）遵循各自原许可证；索尼官方固件包由使用者自行提供，不随本仓库分发。

@@ -1,4 +1,6 @@
-/* Fast Gemini CPU backend for zve10-sim (uses persistent /dev/mem cache). */
+/* Fast Gemini CPU backend for zve10-sim (uses persistent /dev/mem cache).
+ * Adapted from chocotan/zve10-qemu (Copyright (c) 2026 chocotan, MIT License).
+ */
 #ifndef UI_GEMINI_BACKEND_H
 #define UI_GEMINI_BACKEND_H
 

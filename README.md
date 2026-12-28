@@ -64,8 +64,9 @@ make test-e2e  # Full QEMU boot, MENU, power cycle, and persistence check
 | Usage, Console, Plugin Lifecycle & Fidelity | [docs/usage.md](docs/usage.md) | [docs/usage.zh-CN.md](docs/usage.zh-CN.md) |
 | Architecture, Guest Injection & Development | [docs/development.md](docs/development.md) | [docs/development.zh-CN.md](docs/development.zh-CN.md) |
 
-## Acknowledgments & Vision
+## Acknowledgments, Vision & License
 
 - Thanks to [`chocotan/zve10-qemu`](https://github.com/chocotan/zve10-qemu) for pioneering the ZV-E10 QEMU machine model, Linux 3.0.27 kernel adaptation, firmware extraction workflow, and initial UI rasterization foundation.
 - Thanks to the broader Sony camera reverse-engineering and open-source tooling community—including `fwtool.py`, `camtool` / PMCA tooling, and community plugin projects—for the ideas, protocols, and inspiration behind this workbench.
-- We hope this virtual camera testbed makes both traditional coding and vibe coding for Sony camera plugins and firmware experiments faster, safer, and far more accessible without constantly risking or re-plugging physical hardware.
+- **Vision**: We hope this virtual camera testbed makes both traditional coding and vibe coding for Sony camera plugins and firmware experiments faster, safer, and far more accessible without constantly risking or re-plugging physical hardware. Today, **Sony ZV-E10 (Mark I, FW 2.03)** is the sole verified target; long term, we keep the host orchestrator (`simcore/`), reusable hardware-control framework (`web/js/hardware_controls.js`), and `sim-cam.py` device interface intentionally generic so future community efforts can extend support to additional Sony camera models as upstream QEMU/firmware bases emerge *(aspirational roadmap—not yet implemented)*.
+- **License**: Original code, scripts, and documentation in this repository are released under the [MIT License](LICENSE). Derived UI/harness headers in `c-harness/` retain upstream MIT attributions in [THIRD-PARTY.md](THIRD-PARTY.md). Components inside `third_party/zve10-qemu` (including QEMU and Linux kernel patches) remain under their respective upstream licenses; official Sony firmware packages are user-supplied and excluded from Git.

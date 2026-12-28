@@ -1,4 +1,6 @@
-/* Fast CPU subset of the ARM32 DMP ABI (local optimized copy for zve10-sim). */
+/* Fast CPU subset of the ARM32 DMP ABI (local optimized copy for zve10-sim).
+ * Adapted from chocotan/zve10-qemu (Copyright (c) 2026 chocotan, MIT License).
+ */
 #ifndef UI_RASTER_H
 #define UI_RASTER_H
 #include <stddef.h>

@@ -12,15 +12,15 @@ Everything falls into three clear tiers:
 |---|---|---|---|
 | **Upstream Base** (`third_party/zve10-qemu/work/`) | `qemu-system-arm`, Linux 3.0.27 `Image`, `dma330_stub.ko`, unpacked FW 2.03 (`initramfs-ui/`, `setting/`, `libIMDB.so`, `fakeroot.state`) | **Once per machine** (~5.6 GB on disk, git-ignored) | Host GCC + Ninja/Meson + ARM kernel toolchain + official FW 2.03 DMG |
 | **Simulator C Harness** (`work/bin/` via `make build`) | `libuiobserve-sim.so`, `libsim-temp-stub.so`, `sim-shd` (ARMv7); `libmorton_dec.so` (Host) | **~2 seconds** whenever `c-harness/` changes | ARMv7 soft-float GCC (GLIBC `<= 2.11.2`) + Host GCC |
-| **No Compilation** | `simcore/`, `scripts/`, `bin/sim-cam.py`, `sim.py`, `web/`, `work/sd_card.img` | Never compiled | Python 3 + Pillow, Node.js (tests only), `make sdcard` |
+| **No Compilation** | `simcore/`, `scripts/`, `bin/sim-cam.py`, `sim.py`, `web/`, `work/sd_card.img` | Never compiled | Python 3 + Pillow + `pyelftools`, Node.js (tests only), `make sdcard` |
 
 ## 2. Host Prerequisites
 
 Required packages on Linux x86_64 (Debian/Ubuntu names; install equivalents on other distros):
 
-- **Runtime & Simulator**: `python3` (3.10+), `python3-pil` (Pillow), `cpio`, `fakeroot`, `e2fsprogs` (`mke2fs`/`debugfs`), `binutils` (`readelf`), `gcc` (host compiler).
+- **Runtime & Simulator**: `python3` (3.10+), `python3-pil` (Pillow), `python3-pyelftools` (`elftools`, required by `scripts/patch_imdb.py`), `cpio`, `fakeroot`, `binutils` (`readelf`), `gcc` (host compiler). Optional for `make sdcard` FAT image generation: `dosfstools` (`mkfs.vfat`) and `mtools` (`mcopy`).
 - **Frontend Tests**: `nodejs` (v18+ for `node --check` and `tests/test_web_input.mjs`).
-- **Upstream Base Build (first-time only)**: `build-essential`, `ninja-build`, `meson`, `pkg-config`, `libglib2.0-dev`, `libpixman-1-dev`, `p7zip-full`, `patch`, `git`, `curl`, `libssl-dev`, `libncurses-dev`, `bc`, `bison`, `flex`.
+- **Upstream Base Build (first-time only)**: `build-essential`, `ninja-build`, `meson`, `pkg-config`, `libglib2.0-dev`, `libpixman-1-dev`, `e2fsprogs` (`debugfs`), `p7zip-full`, `patch`, `git`, `curl`, `libssl-dev`, `libncurses-dev`, `bc`, `bison`, `flex`.
 
 ### ARMv7 Cross-Compiler Requirement (`ARM_CC`)
 

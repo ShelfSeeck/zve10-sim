@@ -12,15 +12,15 @@
 |---|---|---|---|
 | **上游基座**（`third_party/zve10-qemu/work/`） | `qemu-system-arm`、Linux 3.0.27 内核 `Image`、`dma330_stub.ko`、解包原厂 FW 2.03（`initramfs-ui/`、`setting/`、`libIMDB.so`、`fakeroot.state`） | **每台机器仅一次**（约 5.6 GB，被 git 忽略） | 宿主机 GCC + Ninja/Meson + ARM 内核工具链 + 官方 2.03 固件包 |
 | **本项目 C 底座**（`work/bin/`，`make build`） | `libuiobserve-sim.so`、`libsim-temp-stub.so`、`sim-shd`（ARMv7）；`libmorton_dec.so`（宿主机） | **约 2 秒**（仅修改 `c-harness/` 后重编） | ARMv7 软浮点 GCC（GLIBC `<= 2.11.2`）+ 宿主机 GCC |
-| **完全免编译** | `simcore/`、`scripts/`、`bin/sim-cam.py`、`sim.py`、`web/`、`work/sd_card.img` | 无需编译 | Python 3 + Pillow、Node.js（仅跑前端单测）、`make sdcard` |
+| **完全免编译** | `simcore/`、`scripts/`、`bin/sim-cam.py`、`sim.py`、`web/`、`work/sd_card.img` | 无需编译 | Python 3 + Pillow + `pyelftools`、Node.js（仅跑前端单测）、`make sdcard` |
 
 ## 2. 宿主机依赖与工具链
 
 Linux x86_64 所需软件包（以 Debian/Ubuntu 命名为例，其他发行版安装对应包即可）：
 
-- **日常运行与编译本项目**：`python3`（3.10+）、`python3-pil`（Pillow）、`cpio`、`fakeroot`、`e2fsprogs`（`mke2fs`/`debugfs`）、`binutils`（`readelf`）、`gcc`（宿主机编译器）。
+- **日常运行与编译本项目**：`python3`（3.10+）、`python3-pil`（Pillow）、`python3-pyelftools`（`elftools`，`scripts/patch_imdb.py` 必装依赖）、`cpio`、`fakeroot`、`binutils`（`readelf`）、`gcc`（宿主机编译器）。若执行 `make sdcard` 生成 FAT 虚拟卡镜像，另需 `dosfstools`（`mkfs.vfat`）与 `mtools`（`mcopy`，缺失时自动跳过）。
 - **前端测试**：`nodejs`（v18+，用于 `node --check` 与 `tests/test_web_input.mjs`）。
-- **首次构建上游基座**：`build-essential`、`ninja-build`、`meson`、`pkg-config`、`libglib2.0-dev`、`libpixman-1-dev`、`p7zip-full`、`patch`、`git`、`curl`、`libssl-dev`、`libncurses-dev`、`bc`、`bison`、`flex`。
+- **首次构建上游基座**：`build-essential`、`ninja-build`、`meson`、`pkg-config`、`libglib2.0-dev`、`libpixman-1-dev`、`e2fsprogs`（`debugfs`）、`p7zip-full`、`patch`、`git`、`curl`、`libssl-dev`、`libncurses-dev`、`bc`、`bison`、`flex`。
 
 ### ARMv7 交叉编译器要求（`ARM_CC`）
 

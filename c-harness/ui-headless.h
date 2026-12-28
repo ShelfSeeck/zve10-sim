@@ -1,4 +1,5 @@
 /* Fast zero-overhead headless commit gate for zve10-sim.
+ * Adapted from chocotan/zve10-qemu (Copyright (c) 2026 chocotan, MIT License).
  * Acquires Sony's output semaphore and retires references via 0x6fafb9 without
  * per-frame 614KB malloc/memcpy/fsync("/tmp/zve10-headless.json") overhead.
  */

@@ -1,4 +1,6 @@
-/* Native slow clear B+7c9ba0 (optimized with persistent /dev/mem cache). */
+/* Native slow clear B+7c9ba0 (optimized with persistent /dev/mem cache).
+ * Adapted from chocotan/zve10-qemu (Copyright (c) 2026 chocotan, MIT License).
+ */
 #ifndef UI_SLOW_CLEAR_H
 #define UI_SLOW_CLEAR_H
 

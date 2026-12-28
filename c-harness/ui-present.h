@@ -1,4 +1,6 @@
-/* Fast unrolled 32-bit Morton-to-linear present copy (local copy for zve10-sim). */
+/* Fast unrolled 32-bit Morton-to-linear present copy (local copy for zve10-sim).
+ * Adapted from chocotan/zve10-qemu (Copyright (c) 2026 chocotan, MIT License).
+ */
 #ifndef UI_PRESENT_H
 #define UI_PRESENT_H
 #include <stddef.h>

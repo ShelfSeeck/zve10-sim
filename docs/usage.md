@@ -80,8 +80,8 @@ The bottom strip provides quick simulation controls: backdrop (`实景/色卡/�
 
 # 5. Power off / on (via UI switch or POST /api/power) -> /setting & /log persist!
 
-# 6. Clean uninstall back to stock
-./bin/sim-cam.py sh "change_mode.sh -p; rm -f /log/libexample.so"
+# 6. Clean uninstall back to stock (change_mode.sh 3 resets dmode=3 and clears preload)
+./bin/sim-cam.py sh "change_mode.sh 3; rm -f /log/libexample.so"
 ./bin/sim-cam.py reboot
 ./bin/sim-cam.py wait 90
 ```

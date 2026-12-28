@@ -80,8 +80,8 @@ python3 sim.py --lang cn --factory-reset --port 8750
 
 # 5. 通过网页电源开关或 POST /api/power 断电再开机，/setting 与 /log 配置自动保持
 
-# 6. 干净卸载回原厂状态
-./bin/sim-cam.py sh "change_mode.sh -p; rm -f /log/libexample.so"
+# 6. 干净卸载回原厂状态（change_mode.sh 3 会将 dmode 复位为 3 并清空 preload）
+./bin/sim-cam.py sh "change_mode.sh 3; rm -f /log/libexample.so"
 ./bin/sim-cam.py reboot
 ./bin/sim-cam.py wait 90
 ```

@@ -7,7 +7,7 @@ import contextlib
 import io
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import shlex
 import sys
 import time
@@ -138,7 +138,7 @@ def _cmd_get(client: SimHttpClient, args: list[str]) -> int:
     if len(args) >= 2:
         local_p = Path(args[1])
     else:
-        name = Path(remote_p).name
+        name = PurePosixPath(remote_p).name
         if not name or name in (".", ".."):
             print(f"invalid remote path without local target: {remote_p}", file=sys.stderr)
             return 2
@@ -296,7 +296,7 @@ def cmd_rpc(client: SimHttpClient) -> int:
 
 
 def main() -> int:
-    for stream in (sys.stdout, sys.stderr):
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
         reconf = getattr(stream, "reconfigure", None)
         if callable(reconf):
             try:
