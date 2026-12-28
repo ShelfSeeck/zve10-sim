@@ -108,6 +108,12 @@ def ensure_nand_dir(
         log_dst.mkdir(parents=True, exist_ok=True)
 
         sd_src = ROOT / "work" / "sd_card"
+        if not sd_src.exists() and require_upstream:
+            try:
+                from scripts import make_sd_card as _make_sd_card
+                _make_sd_card.main()
+            except Exception:
+                pass
         if sd_src.exists():
             shutil.copytree(sd_src, sd_dst)
         else:

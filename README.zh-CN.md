@@ -39,13 +39,12 @@
 ```bash
 git clone --recursive https://github.com/ShelfSeeck/zve10-sim.git
 cd zve10-sim
-make build sdcard
-python3 sim.py models                                 # 查看已发现机型与就绪状态
-python3 sim.py doctor                                 # 检查仓库与外部资源完整性
-python3 sim.py --model zve10 --lang cn --port 8750    # 访问 http://127.0.0.1:8750
+make                                                  # 编译 C 底座并生成虚拟 SD 卡
+python3 sim.py doctor --model zve10                   # 检查宿主机依赖与外部基座是否就绪
+python3 sim.py --model zve10 --lang cn --port 8750    # 浏览器打开 http://127.0.0.1:8750
 ```
 
-测试：`make test`（C ASan+UBSan + Python + JS 单元测试） · `make test-e2e MODEL=zve10`（完整 QEMU 回归）。
+开发者自测（`make test`、`make test-e2e`）请参考[开发与维护指南](docs/development.zh-CN.md)。
 
 ## 文档导航
 

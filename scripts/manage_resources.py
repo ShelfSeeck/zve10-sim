@@ -24,6 +24,12 @@ def _print_summary_text(summary: dict[str, Any]) -> None:
     s = summary["summary"]
     print(f"External dir: {summary['external_dir']}")
     print(f"Config path : {summary['config_path']}")
+    host = summary.get("host")
+    if isinstance(host, dict):
+        if host.get("ok"):
+            print("Host tools  : OK")
+        else:
+            print(f"Host tools  : MISSING ({', '.join(host.get('missing', []))})")
     print(f"Targets     : {s['ready']}/{s['total']} ready (missing external: {s['missing_external']})")
     for t in summary["targets"]:
         status = "READY" if t["ok"] else "MISSING"
@@ -46,6 +52,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_status = sub.add_parser("status", aliases=["list", "doctor"], help="Inspect resource readiness")
     p_status.add_argument("--model", default="", help="Filter to a single target model or alias")
+    p_status.add_argument("--strict", action="store_true", help="Exit 1 if any target is missing resources")
     p_status.add_argument("--json", action="store_true", help="Output JSON")
 
     p_fetch = sub.add_parser("fetch", help="Clone an upstream QEMU repository into external/upstreams/")
@@ -93,7 +100,9 @@ def run_cli(argv: list[str] | None = None, root: Path = ROOT) -> int:
             _print_json(summary)
         else:
             _print_summary_text(summary)
-        return 0 if summary["ok"] else 1
+        if getattr(args, "strict", False) and not summary["ok"]:
+            return 1
+        return 0
 
     if args.cmd == "fetch":
         manifest = reg.get(args.model)

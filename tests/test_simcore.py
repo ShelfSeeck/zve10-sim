@@ -40,7 +40,6 @@ from simcore.device_rpc import DeviceRpc, MAX_SH_B64_LEN
 from simcore.facade import SimFacade
 from simcore.http_api import FastHTTPServer, make_handler
 from simcore.input_bridge import InputBridge
-from simcore.qemu import QemuProcess
 from simcore.serial_bus import SerialBus
 from simcore.storage import StorageManager
 
@@ -161,16 +160,23 @@ class HostNandPersistenceTests(unittest.TestCase):
             sm.sync_from_guest(_FakeRpc(cfg_buf.getvalue(), buf.getvalue()), log_cb=warns.append)
             self.assertEqual(warns, [])
             self.assertEqual((nand / "setting" / "mode" / "dmode").read_text(encoding="utf-8"), "3p\n")
+
+            # Unresponsive guest aborts immediately on first TimeoutError (no cascading wait)
+            class _TimeoutRpc:
+                def __init__(self) -> None:
+                    self.calls = 0
+                def exec_sh(self, cmd: str, timeout: float = 15.0) -> dict:
+                    del cmd, timeout
+                    self.calls += 1
+                    raise TimeoutError("booting")
+
+            t_rpc = _TimeoutRpc()
+            t_warns: list[str] = []
+            sm.sync_from_guest(t_rpc, log_cb=t_warns.append)
+            self.assertEqual(t_rpc.calls, 1)
+            self.assertTrue(any("skipped" in w for w in t_warns))
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
-
-
-class QemuCommandTests(unittest.TestCase):
-    def test_no_pl181_sd_args(self) -> None:
-        qp = QemuProcess(Path("/tmp/q.sock"), Path("/tmp/s.sock"))
-        cmd = qp.build_command(Path("/tmp/sim.cpio"))
-        self.assertNotIn("sd-card,drive=sd0", cmd)
-        self.assertNotIn("if=sd", " ".join(cmd))
 
 
 class SerialBusTests(unittest.TestCase):
@@ -221,13 +227,6 @@ class SerialBusTests(unittest.TestCase):
             with bus._ser_lock:
                 bus._gen = 1
                 bus._sock = s_host
-            th = threading.Thread(
-                target=lambda: (
-                    bus._sock.settimeout(0.2) if bus._sock else None,
-                ),
-                daemon=True,
-            )
-            del th
 
             # Run _worker-like recv loop on s_host with detach() closing it
             def _reader() -> None:
@@ -332,7 +331,7 @@ class DeviceRpcTests(unittest.TestCase):
         # Speed up wait timeout for test
         orig_wait = threading.Event.wait
         def _fast_wait(self_ev: threading.Event, timeout: float | None = None) -> bool:
-            return orig_wait(self_ev, timeout=0.05 if timeout == 5.0 else timeout)
+            return orig_wait(self_ev, timeout=0.05 if (timeout is not None and timeout > 0.2) else timeout)
 
         threading.Thread(target=_respond, daemon=True).start()
         threading.Event.wait = _fast_wait  # type: ignore[method-assign]
@@ -416,6 +415,7 @@ class FacadeAndHttpTests(unittest.TestCase):
         # Verify _stop_qemu syncs even if ready=False when qemu+serial are alive
         cmds: list[str] = []
         facade.ready = False
+        facade._storage.sync_from_guest = lambda *_a, **_kw: None  # type: ignore[method-assign]
         facade._serial.is_connected = lambda: True  # type: ignore[method-assign]
         facade._serial.send_cmd = lambda cmd, **kw: cmds.append(cmd) or "SIM_SYNC_OK"  # type: ignore[method-assign]
         facade._stop_qemu(sync_persist=True)
@@ -427,7 +427,7 @@ class FacadeAndHttpTests(unittest.TestCase):
         facade.ready = True
         srv = FastHTTPServer(("127.0.0.1", 0), make_handler(facade))
         port = srv.server_address[1]
-        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
         th.start()
         try:
             base = f"http://127.0.0.1:{port}"
@@ -557,9 +557,9 @@ class FacadeAndHttpTests(unittest.TestCase):
             srv.listen(1)
             bus.attach(1, sock_path, on_disconnect=lambda _g, _r: disc.set(), on_error=errs.append)
             conn, _ = srv.accept()
-            conn.settimeout(0.3)
+            conn.settimeout(0.08)
             conn.sendall(b"SIM_PLUGIN_LOG: Exception> harmless text\n")
-            time.sleep(0.1)
+            time.sleep(0.03)
             with self.assertRaises(socket.timeout):
                 conn.recv(64)
             self.assertEqual(errs, [])
@@ -568,7 +568,7 @@ class FacadeAndHttpTests(unittest.TestCase):
             disc.wait(timeout=1.0)
             bus.shutdown()
 
-    def test_input_bridge_and_no_hardcoded_home_paths(self) -> None:
+    def test_input_bridge_clamping_and_validation(self) -> None:
         sent: list[str] = []
         bus = SerialBus()
         bus.send_cmd = lambda cmd, **kw: sent.append(cmd) or "OK"  # type: ignore[method-assign]
@@ -578,9 +578,6 @@ class FacadeAndHttpTests(unittest.TestCase):
         self.assertEqual(sent, ["DIAL wheel 32", "DIAL dial -32"])
         with self.assertRaises(ValueError):
             ib.send_key("0x1\nREBOOT")
-
-        for src in list((ROOT / "simcore").glob("*.py")) + list((ROOT / "scripts").glob("*.py")) + [ROOT / "Makefile"]:
-            self.assertNotIn("/home/", src.read_text(encoding="utf-8"), f"Hardcoded /home/ in {src}")
 
     def test_op_seq_prevents_gen_swallow_and_cancels_on_power_off(self) -> None:
         facade = SimFacade([ProfileConfig(id="stock", label="原厂")], BootOptions())

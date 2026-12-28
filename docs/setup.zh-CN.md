@@ -18,8 +18,7 @@
 
 Linux x86_64 所需软件包（以 Debian/Ubuntu 命名为例，其他发行版安装对应包即可）：
 
-- **日常运行与编译本项目**：`python3`（3.10+）、`python3-pil`（Pillow）、`python3-pyelftools`（`elftools`，`scripts/patch_imdb.py` 必装依赖）、`cpio`、`fakeroot`、`binutils`（`readelf`）、`gcc`（宿主机编译器）。若执行 `make sdcard` 生成 FAT 虚拟卡镜像，另需 `dosfstools`（`mkfs.vfat`）与 `mtools`（`mcopy`，缺失时自动跳过）。
-- **前端测试**：`nodejs`（v18+，用于 `node --check` 与 `tests/test_web_input.mjs`）。
+- **日常运行与编译本项目**：`python3`（3.10+）、`python3-pil`（Pillow）、`python3-pyelftools`（`elftools`，`scripts/patch_imdb.py` 必装依赖）、`cpio`、`fakeroot`、`binutils`（`readelf`）、`gcc`（宿主机编译器）。若需要生成 FAT 虚拟卡镜像（`work/sd_card.img`），另需 `dosfstools`（`mkfs.vfat`）与 `mtools`（`mcopy`，缺失时自动跳过）。
 - **首次构建上游基座**：`build-essential`、`ninja-build`、`meson`、`pkg-config`、`libglib2.0-dev`、`libpixman-1-dev`、`e2fsprogs`（`debugfs`）、`p7zip-full`、`patch`、`git`、`curl`、`libssl-dev`、`libncurses-dev`、`bc`、`bison`、`flex`。
 
 ### ARMv7 交叉编译器要求（`ARM_CC`）
@@ -91,16 +90,14 @@ make build sdcard
 - `work/bin/libmorton_dec.so`（宿主机库）
 - `work/sd_card.img`
 
-### 第 4 步：验证环境就绪
+### 第 4 步：检查就绪状态并启动
 
 ```bash
-make test      # 宿主机 C (ASan+UBSan) + Python + JS 单元测试（无需启动 QEMU）
-make models    # 列出已发现机型与预检就绪状态
-make doctor    # 检查仓库与外部资源完整性
-make test-e2e MODEL=zve10  # 拉起真实 QEMU 验证开机、MENU、开关机与持久化
+python3 sim.py doctor --model zve10
+python3 sim.py --model zve10 --lang cn --port 8750
 ```
 
-看到 `E2E_VERIFY_PASS` 即表示整套环境可用，日常操作请继续阅读 [使用流程指南](usage.zh-CN.md)。
+在浏览器打开 `http://127.0.0.1:8750` 即可开始使用，详见[使用流程指南](usage.zh-CN.md)。开发者自测命令（`make test`、`make test-e2e`）请查看[开发与维护指南](development.zh-CN.md)。
 
 ## 4. Windows 环境搭建（通过 WSL2）
 
@@ -134,8 +131,8 @@ cd zve10-sim
 ```bash
 cp /mnt/c/Users/<Windows用户名>/Downloads/Update_ZVE10V203.dmg third_party/zve10-qemu/
 # 按第 2 节安装依赖，完成一次 third_party/zve10-qemu/work/ 构建，然后执行：
-make build sdcard
-make test
+make
+python3 sim.py doctor --model zve10
 ```
 
 *（可选）* 若在 WSL2 中编译 QEMU/内核时内存吃紧，可在 Windows 的 `%UserProfile%\.wslconfig` 中提高内存上限（例如 `memory=8GB`），再于 PowerShell 运行 `wsl --shutdown` 生效。

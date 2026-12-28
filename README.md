@@ -39,13 +39,12 @@ Run real Sony camera firmware in QEMU as an interactive virtual camera testbedâ€
 ```bash
 git clone --recursive https://github.com/ShelfSeeck/zve10-sim.git
 cd zve10-sim
-make build sdcard
-python3 sim.py models                                 # List discovered targets & readiness
-python3 sim.py doctor                                 # Inspect repo vs external resources
-python3 sim.py --model zve10 --lang cn --port 8750    # http://127.0.0.1:8750
+make                                                  # Build C harness + virtual SD card
+python3 sim.py doctor --model zve10                   # Verify host tools & external base
+python3 sim.py --model zve10 --lang cn --port 8750    # Open http://127.0.0.1:8750
 ```
 
-Tests: `make test` (C ASan+UBSan + Python + JS unit tests) Â· `make test-e2e MODEL=zve10` (full QEMU regression).
+For development & contributor regression checks (`make test`, `make test-e2e`), see [Development Guide](docs/development.md).
 
 ## Documentation
 

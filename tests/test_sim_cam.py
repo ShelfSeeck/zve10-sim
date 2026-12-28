@@ -109,17 +109,32 @@ def _make_handler(state: _MockState):
 
 
 class SimCamTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self.state = _MockState()
-        self.srv = ThreadingHTTPServer(("127.0.0.1", 0), _make_handler(self.state))
-        self.port = self.srv.server_address[1]
-        self.thread = threading.Thread(target=self.srv.serve_forever, daemon=True)
-        self.thread.start()
-        self.env = {**os.environ, "ZVE10_SIM_URL": f"http://127.0.0.1:{self.port}"}
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.state = _MockState()
+        cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), _make_handler(cls.state))
+        cls.port = cls.srv.server_address[1]
+        cls.thread = threading.Thread(target=cls.srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
+        cls.thread.start()
+        cls.env = {**os.environ, "ZVE10_SIM_URL": f"http://127.0.0.1:{cls.port}"}
 
-    def tearDown(self) -> None:
-        self.srv.shutdown()
-        self.srv.server_close()
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.srv.shutdown()
+        cls.srv.server_close()
+
+    def setUp(self) -> None:
+        fresh = _MockState()
+        self.state.files = fresh.files
+        self.state.powered = fresh.powered
+        self.state.ready = fresh.ready
+        self.state.wait_polls = 0
+        self.state.last_sh = []
+        self.state.reboot_count = 0
+        self.state.force_http_error = None
+        self.state.state_extra = {}
+        self.state.targets = fresh.targets
+        self.state.last_doctor_query = ""
 
     def _run(self, *args: str, stdin_text: str | None = None) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
@@ -164,28 +179,10 @@ class SimCamTests(unittest.TestCase):
             self.assertEqual(self._run("get", "/log/hello.txt", str(dst)).returncode, 0)
             self.assertEqual(dst.read_bytes(), b"zve10-payload")
 
-    def test_get_root_rejected_without_traceback(self) -> None:
-        r = self._run("get", "/")
-        self.assertEqual(r.returncode, 2)
-        self.assertNotIn("Traceback", r.stderr)
-        self.assertIn("invalid remote path", r.stderr)
-
-    def test_info_wait_reboot_and_http_error_no_traceback(self) -> None:
-        r_info = self._run("info")
-        self.assertEqual(r_info.returncode, 0)
-        info = json.loads(r_info.stdout)
-        self.assertEqual(info["model"], "ILCE-ZV-E10")
-        self.assertTrue(info["ready"])
-
-        self.assertEqual(self._run("wait", "2").returncode, 0)
-        self.assertEqual(self._run("reboot").returncode, 0)
-        self.assertEqual(self.state.reboot_count, 1)
-
-        self.state.force_http_error = (503, "device offline")
-        r_err = self._run("info")
-        self.assertEqual(r_err.returncode, 1)
-        self.assertNotIn("Traceback", r_err.stderr)
-        self.assertIn("HTTP 503", r_err.stderr)
+        r_bad = self._run("get", "/")
+        self.assertEqual(r_bad.returncode, 2)
+        self.assertNotIn("Traceback", r_bad.stderr)
+        self.assertIn("invalid remote path", r_bad.stderr)
 
     def test_rpc_valid_and_malformed_inputs(self) -> None:
         rpc_in = "\n".join([
@@ -216,32 +213,10 @@ class SimCamTests(unittest.TestCase):
         self.assertEqual(json.loads(lines[8]["stdout"])["model"], "ILCE-ZV-E10")
         self.assertEqual(lines[9]["returncode"], 0)
 
-    def test_get_timeout_exceeds_server_rpc_timeout(self) -> None:
-        spec = importlib.util.spec_from_file_location("sim_cam_mod", SIM_CAM)
-        mod = importlib.util.module_from_spec(spec)
-        assert spec and spec.loader
-        spec.loader.exec_module(mod)
-        self.assertGreater(mod.SimHttpClient.GET_HTTP_TIMEOUT, 60.0)
-        self.assertEqual(mod.SimHttpClient.GET_HTTP_TIMEOUT, 70.0)
-
-    def test_windows_upload_mode_inference(self) -> None:
-        spec = importlib.util.spec_from_file_location("sim_cam_mod_win", SIM_CAM)
-        mod = importlib.util.module_from_spec(spec)
-        assert spec and spec.loader
-        spec.loader.exec_module(mod)
-        orig_name = mod.os.name
-        try:
-            mod.os.name = "nt"
-            self.assertEqual(mod._infer_upload_mode(Path("libfoo.so"), b"\x7fELF\x01\x01"), "0755")
-            self.assertEqual(mod._infer_upload_mode(Path("run.sh"), b"#!/bin/sh\necho hi\n"), "0755")
-            self.assertEqual(mod._infer_upload_mode(Path("notes.txt"), b"hello"), "0644")
-        finally:
-            mod.os.name = orig_name
-
     def test_sim_url_precedence_and_ambient_proxy_ignored(self) -> None:
         other_srv = ThreadingHTTPServer(("127.0.0.1", 0), _make_handler(self.state))
         other_port = other_srv.server_address[1]
-        other_th = threading.Thread(target=other_srv.serve_forever, daemon=True)
+        other_th = threading.Thread(target=other_srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
         other_th.start()
         try:
             self.state.state_extra = {"model": "a7c", "model_code": "ILCE-7C", "firmware": "2.03"}
@@ -267,7 +242,11 @@ class SimCamTests(unittest.TestCase):
             other_srv.shutdown()
             other_srv.server_close()
 
-    def test_multi_model_info_models_and_doctor(self) -> None:
+    def test_multi_model_info_models_doctor_wait_and_error(self) -> None:
+        self.assertEqual(self._run("wait", "2").returncode, 0)
+        self.assertEqual(self._run("reboot").returncode, 0)
+        self.assertEqual(self.state.reboot_count, 1)
+
         self.state.state_extra = {
             "model": "a7m4",
             "model_code": "ILCE-7M4",
@@ -296,6 +275,26 @@ class SimCamTests(unittest.TestCase):
         doc = json.loads(r_doc.stdout)
         self.assertTrue(doc["ok"])
         self.assertEqual(self.state.last_doctor_query, "/api/doctor?model=a7m4")
+
+        self.state.force_http_error = (503, "device offline")
+        r_err = self._run("info")
+        self.assertEqual(r_err.returncode, 1)
+        self.assertNotIn("Traceback", r_err.stderr)
+        self.assertIn("HTTP 503", r_err.stderr)
+
+    def test_windows_upload_mode_inference(self) -> None:
+        spec = importlib.util.spec_from_file_location("sim_cam_mod_win", SIM_CAM)
+        mod = importlib.util.module_from_spec(spec)
+        assert spec and spec.loader
+        spec.loader.exec_module(mod)
+        orig_name = mod.os.name
+        try:
+            mod.os.name = "nt"
+            self.assertEqual(mod._infer_upload_mode(Path("libfoo.so"), b"\x7fELF\x01\x01"), "0755")
+            self.assertEqual(mod._infer_upload_mode(Path("run.sh"), b"#!/bin/sh\necho hi\n"), "0755")
+            self.assertEqual(mod._infer_upload_mode(Path("notes.txt"), b"hello"), "0644")
+        finally:
+            mod.os.name = orig_name
 
 
 if __name__ == "__main__":

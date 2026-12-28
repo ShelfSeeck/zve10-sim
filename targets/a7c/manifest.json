@@ -131,7 +131,7 @@
       "required": false,
       "rel_path": "work/bin/a7c/libuiobserve-sim.so",
       "fallback_rel_paths": ["work/bin/libuiobserve-sim.so"],
-      "hint": "Run `make build` to compile c-harness"
+      "hint": "Run `make build MODEL=a7c` to compile c-harness"
     },
     {
       "id": "harness_temp",
@@ -141,7 +141,7 @@
       "required": false,
       "rel_path": "work/bin/a7c/libsim-temp-stub.so",
       "fallback_rel_paths": ["work/bin/libsim-temp-stub.so"],
-      "hint": "Run `make build` to compile c-harness"
+      "hint": "Run `make build MODEL=a7c` to compile c-harness"
     },
     {
       "id": "harness_shd",
@@ -149,8 +149,9 @@
       "kind": "artifact",
       "source": "repo",
       "required": false,
-      "rel_path": "work/bin/sim-shd",
-      "hint": "Run `make build` to compile sim-shd"
+      "rel_path": "work/bin/a7c/sim-shd",
+      "fallback_rel_paths": ["work/bin/sim-shd"],
+      "hint": "Run `make build MODEL=a7c` to compile sim-shd"
     },
     {
       "id": "host_morton_dec",

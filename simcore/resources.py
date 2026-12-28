@@ -1,6 +1,7 @@
 """External vs repository resource management, resolution, fetch, verify, and detach."""
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -630,6 +631,46 @@ class ResourceManager:
             "removed_paths": removed_paths,
         }
 
+    def check_host_environment(self, target_arch: str | None = None) -> dict[str, Any]:
+        """Check required host runtime dependencies and optional cross-compilers."""
+        required_cmds = ("cpio", "fakeroot", "readelf", "gcc")
+        required_py = ("PIL", "elftools")
+        items: list[dict[str, Any]] = []
+        missing_required: list[str] = []
+
+        for cmd in required_cmds:
+            path = shutil.which(cmd) or ""
+            ok = bool(path)
+            if not ok:
+                missing_required.append(cmd)
+            items.append({"id": cmd, "kind": "command", "required": True, "ok": ok, "path": path})
+
+        for mod in required_py:
+            ok = importlib.util.find_spec(mod) is not None
+            if not ok:
+                missing_required.append(f"python3-{mod.lower()}")
+            items.append({"id": mod, "kind": "python", "required": True, "ok": ok, "path": ""})
+
+        arm_cc = os.environ.get("ARM_CC", "").strip()
+        if not arm_cc:
+            local_arm = (self.root.parent / ".toolchains" / "arm-linux-gnueabi-bin" / "arm-linux-gnueabi-gcc").resolve()
+            arm_cc = str(local_arm) if local_arm.is_file() else (shutil.which("arm-linux-gnueabi-gcc") or "")
+        a64_cc = os.environ.get("AARCH64_CC", "").strip()
+        if not a64_cc:
+            local_a64 = (self.root.parent / ".toolchains" / "aarch64-linux-gnu-bin" / "aarch64-linux-gnu-gcc").resolve()
+            a64_cc = str(local_a64) if local_a64.is_file() else (shutil.which("aarch64-linux-gnu-gcc") or "")
+
+        if target_arch in (None, "armv7"):
+            items.append({"id": "ARM_CC", "kind": "compiler", "required": False, "ok": bool(arm_cc and (Path(arm_cc).is_file() or shutil.which(arm_cc))), "path": arm_cc})
+        if target_arch in (None, "aarch64"):
+            items.append({"id": "AARCH64_CC", "kind": "compiler", "required": False, "ok": bool(a64_cc and (Path(a64_cc).is_file() or shutil.which(a64_cc))), "path": a64_cc})
+
+        return {
+            "ok": len(missing_required) == 0,
+            "missing": missing_required,
+            "items": items,
+        }
+
     def export_summary(
         self,
         manifests: list[TargetManifest],
@@ -659,10 +700,13 @@ class ResourceManager:
             targets_list.append(entry)
             models_dict[m.id] = entry
 
+        target_arch = manifests[0].arch if len(manifests) == 1 else None
+        host_env = self.check_host_environment(target_arch=target_arch)
         return {
             "ok": ready_count == len(manifests),
             "external_dir": str(self.external_dir),
             "config_path": str(self.config_path),
+            "host": host_env,
             "targets": targets_list,
             "models": models_dict,
             "summary": {

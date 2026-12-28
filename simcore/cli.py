@@ -25,7 +25,19 @@ from .targets import TargetRegistry
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(description="Multi-Camera Sony Virtual Camera Simulator")
+    epilog = (
+        "Subcommands:\n"
+        "  models       List discovered camera models and readiness\n"
+        "  doctor       Check host tools and external resource readiness\n"
+        "  resources    Manage external upstreams (status/fetch/verify/bind/detach)\n"
+        "\n"
+        "Run 'python3 sim.py <subcommand> --help' for subcommand options."
+    )
+    ap = argparse.ArgumentParser(
+        description="Multi-Camera Sony Virtual Camera Simulator",
+        epilog=epilog,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     ap.add_argument("--model", default="zve10", help="Camera target ID or alias (default: zve10)")
     ap.add_argument("--target-dir", action="append", default=[], help="Extra target pack search dir (repeatable)")
     ap.add_argument("--upstream-dir", default="", help="Override external upstream QEMU repo dir")
@@ -207,8 +219,22 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  - {item}", file=sys.stderr)
         return 2
 
+    try:
+        srv = FastHTTPServer((args.host, args.port), make_handler(facade))
+    except OSError as exc:
+        print(
+            f"[ERROR] Failed to bind http://{args.host}:{args.port}: {exc} "
+            f"(pass --port <N> or stop the process using this port)",
+            file=sys.stderr,
+        )
+        return 1
+
     facade.start()
-    srv = FastHTTPServer((args.host, args.port), make_handler(facade))
+    if not facade.preflight_ok:
+        print(f"[WARN] External resources missing for model={facade.model_id}:", file=sys.stderr)
+        for item in facade.preflight_result.missing:
+            print(f"  - {item}", file=sys.stderr)
+        print(f"  -> Run: python3 sim.py doctor --model {facade.model_id}", file=sys.stderr, flush=True)
 
     def _on_sigterm(_signum: int, _frame: Any) -> None:
         threading.Thread(target=srv.shutdown, daemon=True).start()

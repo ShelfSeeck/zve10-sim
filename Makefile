@@ -1,4 +1,4 @@
-.PHONY: all build sdcard clean test test-c test-e2e models doctor
+.PHONY: all build sdcard clean distclean test test-c test-e2e models doctor
 
 MODEL ?= zve10
 
@@ -34,4 +34,7 @@ test-e2e:
 
 clean:
 	$(MAKE) -C c-harness clean
-	rm -rf work/sd_card work/sd_card.img work/initramfs-sim work/sim.cpio work/sim.cpio.tmp work/nand work/nand.ext2 work/.stage_meta.json work/.fs_overlay_manifest.json work/qemu-stderr.log
+	rm -rf work/sd_card work/sd_card.img work/initramfs-sim work/sim.cpio work/sim.cpio.tmp work/nand.ext2 work/.stage_meta.json work/.fs_overlay_manifest.json work/qemu-stderr.log
+
+distclean: clean
+	rm -rf work/nand work/models

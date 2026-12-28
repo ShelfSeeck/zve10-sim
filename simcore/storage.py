@@ -166,36 +166,45 @@ class StorageManager:
         return count
 
     def sync_from_guest(self, rpc: Any, log_cb: Any = None) -> None:
+        cfg_ok = False
         try:
             rpc.exec_sh(
                 "rm -f /tmp/.sim_persist_cfg.tar 2>/dev/null; "
                 "tar -C / -cf /tmp/.sim_persist_cfg.tar setting/mode setting/kemco.txt 2>/dev/null || true",
                 timeout=4.0,
             )
+            cfg_ok = True
             cfg_bytes = rpc.get_file("/tmp/.sim_persist_cfg.tar", timeout=5.0)
             self.unpack_persist_tar(cfg_bytes, sync_roots=("setting/mode",))
+        except (TimeoutError, RuntimeError) as exc:
+            if log_cb:
+                log_cb(f"[sim] persist cfg sync skipped (guest unresponsive): {exc}")
+            return
         except Exception as exc:
             if log_cb:
                 log_cb(f"[sim] persist cfg sync warn: {exc}")
+        data_ok = False
         try:
             rpc.exec_sh(
                 "rm -f /log/AccessLog.dat /log/AccessLog.bak /tmp/.sim_persist_data.tar 2>/dev/null; "
                 "tar -C / -cf /tmp/.sim_persist_data.tar log mnt/sd 2>/dev/null || true",
                 timeout=8.0,
             )
+            data_ok = True
             data_bytes = rpc.get_file("/tmp/.sim_persist_data.tar", timeout=25.0)
             self.unpack_persist_tar(data_bytes, sync_roots=("log", "sd"))
         except Exception as exc:
             if log_cb:
                 log_cb(f"[sim] persist data sync warn: {exc}")
         finally:
-            try:
-                rpc.exec_sh(
-                    "rm -f /tmp/.sim_persist_cfg.tar /tmp/.sim_persist_data.tar 2>/dev/null || true",
-                    timeout=2.0,
-                )
-            except Exception:
-                pass
+            if cfg_ok or data_ok:
+                try:
+                    rpc.exec_sh(
+                        "rm -f /tmp/.sim_persist_cfg.tar /tmp/.sim_persist_data.tar 2>/dev/null || true",
+                        timeout=2.0,
+                    )
+                except Exception:
+                    pass
 
     def save_screenshot(
         self,

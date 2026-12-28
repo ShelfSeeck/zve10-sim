@@ -35,20 +35,27 @@ OUT_DIR := $(OUT_ROOT)
 
 all: $(OUT_DIR)/libuiobserve-sim.so $(OUT_DIR)/libsim-temp-stub.so $(OUT_DIR)/sim-shd $(OUT_DIR)/libmorton_dec.so
 
-$(OUT_DIR)/libuiobserve-sim.so: ui-observe-sim.c gen1_astra/ui-observe-gen1.c $(GEN1_HDRS) ../targets/zve10/harness/model_profile.h | $(OUT_DIR)
+$(OUT_DIR)/libuiobserve-sim.so: ui-observe-sim.c gen1_astra/ui-observe-gen1.c $(GEN1_HDRS) ../targets/zve10/harness/model_profile.h
+	@command -v $(ARM_CC) >/dev/null 2>&1 || { echo "[ERROR] Missing ARMv7 cross-compiler '$(ARM_CC)'. Install or set ARM_CC=/path/to/arm-linux-gnueabi-gcc." >&2; exit 1; }
+	@test -d "$(ZVE10_QEMU_DIR)/source/ui" || { echo "[ERROR] Missing upstream headers at '$(ZVE10_QEMU_DIR)/source/ui'. Run 'git submodule update --init' or set ZVE10_QEMU_DIR=/path/to/zve10-qemu." >&2; exit 1; }
+	@mkdir -p $(OUT_DIR)
 	$(ARM_CC) -shared -fPIC -O3 -funroll-loops -fomit-frame-pointer -march=armv7-a -mfloat-abi=soft \
 		-Wall -Wextra -Wno-unused-variable -Wno-format-truncation \
 		-I. -Igen1_astra -Icommon -I$(ZVE10_QEMU_DIR)/source/ui -I$(ZVE10_QEMU_DIR)/source/menu \
 		-o $@ ui-observe-sim.c -ldl -lpthread
 	python3 $(VERIFY_ABI) $@
 
-$(OUT_DIR)/libsim-temp-stub.so: common/sim_temp_stub.c | $(OUT_DIR)
+$(OUT_DIR)/libsim-temp-stub.so: common/sim_temp_stub.c
+	@command -v $(ARM_CC) >/dev/null 2>&1 || { echo "[ERROR] Missing ARMv7 cross-compiler '$(ARM_CC)'. Install or set ARM_CC=/path/to/arm-linux-gnueabi-gcc." >&2; exit 1; }
+	@mkdir -p $(OUT_DIR)
 	$(ARM_CC) -shared -fPIC -O3 -funroll-loops -fomit-frame-pointer -march=armv7-a -mfloat-abi=soft \
 		-Wall -Wextra \
 		-o $@ $< -ldl
 	python3 $(VERIFY_ABI) $@
 
-$(OUT_DIR)/sim-shd: common/sim_shd.c | $(OUT_DIR)
+$(OUT_DIR)/sim-shd: common/sim_shd.c
+	@command -v $(ARM_CC) >/dev/null 2>&1 || { echo "[ERROR] Missing ARMv7 cross-compiler '$(ARM_CC)'. Install or set ARM_CC=/path/to/arm-linux-gnueabi-gcc." >&2; exit 1; }
+	@mkdir -p $(OUT_DIR)
 	$(ARM_CC) -O2 -march=armv7-a -mfloat-abi=soft \
 		-Wall -Wextra \
 		-o $@ $<
@@ -64,7 +71,10 @@ MODEL_UPSTREAM_DIR ?= $(firstword $(wildcard $(abspath ../external/upstreams/$(M
 
 all: $(OUT_DIR)/libuiobserve-sim.so $(OUT_DIR)/libsim-temp-stub.so $(OUT_DIR)/sim-shd $(OUT_ROOT)/libmorton_dec.so
 
-$(OUT_DIR)/libuiobserve-sim.so: gen1_astra/ui-observe-gen1.c $(GEN1_HDRS) $(MODEL_PROFILE) | $(OUT_DIR)
+$(OUT_DIR)/libuiobserve-sim.so: gen1_astra/ui-observe-gen1.c $(GEN1_HDRS) $(MODEL_PROFILE)
+	@command -v $(ARM_CC) >/dev/null 2>&1 || { echo "[ERROR] Missing ARMv7 cross-compiler '$(ARM_CC)'. Install or set ARM_CC=/path/to/arm-linux-gnueabi-gcc." >&2; exit 1; }
+	@test -d "$(MODEL_UPSTREAM_DIR)/source/ui" || { echo "[ERROR] Missing upstream headers at '$(MODEL_UPSTREAM_DIR)/source/ui'. Fetch upstream or set ZVE10_QEMU_DIR=/path/to/zve10-qemu." >&2; exit 1; }
+	@mkdir -p $(OUT_DIR)
 	$(ARM_CC) -shared -fPIC -O3 -funroll-loops -fomit-frame-pointer -march=armv7-a -mfloat-abi=soft \
 		-Wall -Wextra -Wno-unused-variable -Wno-format-truncation \
 		-DSIM_GEN1_PROFILE_HEADER='"$(MODEL_PROFILE_INC)"' \
@@ -72,13 +82,17 @@ $(OUT_DIR)/libuiobserve-sim.so: gen1_astra/ui-observe-gen1.c $(GEN1_HDRS) $(MODE
 		-o $@ gen1_astra/ui-observe-gen1.c -ldl -lpthread
 	python3 $(VERIFY_GUEST_ABI) --arch armv7 --max-glibc 2.11 $@
 
-$(OUT_DIR)/libsim-temp-stub.so: common/sim_temp_stub.c | $(OUT_DIR)
+$(OUT_DIR)/libsim-temp-stub.so: common/sim_temp_stub.c
+	@command -v $(ARM_CC) >/dev/null 2>&1 || { echo "[ERROR] Missing ARMv7 cross-compiler '$(ARM_CC)'. Install or set ARM_CC=/path/to/arm-linux-gnueabi-gcc." >&2; exit 1; }
+	@mkdir -p $(OUT_DIR)
 	$(ARM_CC) -shared -fPIC -O3 -funroll-loops -fomit-frame-pointer -march=armv7-a -mfloat-abi=soft \
 		-Wall -Wextra \
 		-o $@ $< -ldl
 	python3 $(VERIFY_GUEST_ABI) --arch armv7 --max-glibc 2.11 $@
 
-$(OUT_DIR)/sim-shd: common/sim_shd.c | $(OUT_DIR)
+$(OUT_DIR)/sim-shd: common/sim_shd.c
+	@command -v $(ARM_CC) >/dev/null 2>&1 || { echo "[ERROR] Missing ARMv7 cross-compiler '$(ARM_CC)'. Install or set ARM_CC=/path/to/arm-linux-gnueabi-gcc." >&2; exit 1; }
+	@mkdir -p $(OUT_DIR)
 	$(ARM_CC) -O2 -march=armv7-a -mfloat-abi=soft \
 		-Wall -Wextra \
 		-o $@ $<
@@ -87,26 +101,36 @@ $(OUT_DIR)/sim-shd: common/sim_shd.c | $(OUT_DIR)
 else ifneq ($(filter $(MODEL),$(GEN2_MODELS)),)
 all: $(OUT_DIR)/sim-gen2-agent $(OUT_DIR)/libsim-gen2-preload.so $(OUT_DIR)/sim-shd $(OUT_ROOT)/libmorton_dec.so
 
-$(OUT_DIR)/sim-gen2-agent: gen2_bionz_xr/sim_gen2_agent.c $(GEN2_HDRS) | $(OUT_DIR)
+$(OUT_DIR)/sim-gen2-agent: gen2_bionz_xr/sim_gen2_agent.c $(GEN2_HDRS)
+	@command -v $(AARCH64_CC) >/dev/null 2>&1 || { echo "[ERROR] Missing AArch64 cross-compiler '$(AARCH64_CC)'. Install or set AARCH64_CC=/path/to/aarch64-linux-gnu-gcc." >&2; exit 1; }
+	@mkdir -p $(OUT_DIR)
 	$(AARCH64_CC) -O2 -Wall -Wextra -I. -Icommon -Igen2_bionz_xr -o $@ $< -lpthread
 	python3 $(VERIFY_GUEST_ABI) --arch aarch64 --max-glibc 2.17 $@
 
-$(OUT_DIR)/libsim-gen2-preload.so: gen2_bionz_xr/sim_gen2_preload.c | $(OUT_DIR)
+$(OUT_DIR)/libsim-gen2-preload.so: gen2_bionz_xr/sim_gen2_preload.c
+	@command -v $(AARCH64_CC) >/dev/null 2>&1 || { echo "[ERROR] Missing AArch64 cross-compiler '$(AARCH64_CC)'. Install or set AARCH64_CC=/path/to/aarch64-linux-gnu-gcc." >&2; exit 1; }
+	@mkdir -p $(OUT_DIR)
 	$(AARCH64_CC) -shared -fPIC -O2 -Wall -Wextra -o $@ $< -ldl -lpthread
 	python3 $(VERIFY_GUEST_ABI) --arch aarch64 --max-glibc 2.17 $@
 
-$(OUT_DIR)/sim-shd: common/sim_shd.c | $(OUT_DIR)
+$(OUT_DIR)/sim-shd: common/sim_shd.c
+	@command -v $(AARCH64_CC) >/dev/null 2>&1 || { echo "[ERROR] Missing AArch64 cross-compiler '$(AARCH64_CC)'. Install or set AARCH64_CC=/path/to/aarch64-linux-gnu-gcc." >&2; exit 1; }
+	@mkdir -p $(OUT_DIR)
 	$(AARCH64_CC) -O2 -Wall -Wextra -o $@ $<
 	python3 $(VERIFY_GUEST_ABI) --arch aarch64 --max-glibc 2.17 $@
 
 else ifneq ($(filter $(MODEL),$(GEN3_MODELS)),)
 all: $(OUT_DIR)/sim-gen3-agent $(OUT_DIR)/sim-shd $(OUT_ROOT)/libmorton_dec.so
 
-$(OUT_DIR)/sim-gen3-agent: gen3_bionz_xr2/sim_gen3_agent.c $(GEN3_HDRS) | $(OUT_DIR)
+$(OUT_DIR)/sim-gen3-agent: gen3_bionz_xr2/sim_gen3_agent.c $(GEN3_HDRS)
+	@command -v $(AARCH64_CC) >/dev/null 2>&1 || { echo "[ERROR] Missing AArch64 cross-compiler '$(AARCH64_CC)'. Install or set AARCH64_CC=/path/to/aarch64-linux-gnu-gcc." >&2; exit 1; }
+	@mkdir -p $(OUT_DIR)
 	$(AARCH64_CC) -O2 -Wall -Wextra -I. -Icommon -Igen3_bionz_xr2 -o $@ $< -lpthread
 	python3 $(VERIFY_GUEST_ABI) --arch aarch64 --max-glibc 2.17 $@
 
-$(OUT_DIR)/sim-shd: common/sim_shd.c | $(OUT_DIR)
+$(OUT_DIR)/sim-shd: common/sim_shd.c
+	@command -v $(AARCH64_CC) >/dev/null 2>&1 || { echo "[ERROR] Missing AArch64 cross-compiler '$(AARCH64_CC)'. Install or set AARCH64_CC=/path/to/aarch64-linux-gnu-gcc." >&2; exit 1; }
+	@mkdir -p $(OUT_DIR)
 	$(AARCH64_CC) -O2 -Wall -Wextra -o $@ $<
 	python3 $(VERIFY_GUEST_ABI) --arch aarch64 --max-glibc 2.17 $@
 

@@ -311,7 +311,7 @@ class MultiTargetHttpRoutesTests(unittest.TestCase):
 
             srv = FastHTTPServer(("127.0.0.1", 0), make_handler(facade))
             base = f"http://127.0.0.1:{srv.server_address[1]}"
-            th = threading.Thread(target=srv.serve_forever, daemon=True)
+            th = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
             th.start()
             try:
                 code, targets = self._req("GET", f"{base}/api/targets")

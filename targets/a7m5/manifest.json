@@ -154,8 +154,9 @@
       "kind": "artifact",
       "source": "repo",
       "required": false,
-      "rel_path": "work/bin/sim-gen3-agent",
-      "hint": "Run `make build` to compile Gen3 c-harness"
+      "rel_path": "work/bin/a7m5/sim-gen3-agent",
+      "fallback_rel_paths": ["work/bin/sim-gen3-agent"],
+      "hint": "Run `make build MODEL=a7m5` to compile Gen3 c-harness"
     },
     {
       "id": "host_morton_dec",

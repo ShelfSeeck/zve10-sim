@@ -18,8 +18,7 @@ Everything falls into three clear tiers:
 
 Required packages on Linux x86_64 (Debian/Ubuntu names; install equivalents on other distros):
 
-- **Runtime & Simulator**: `python3` (3.10+), `python3-pil` (Pillow), `python3-pyelftools` (`elftools`, required by `scripts/patch_imdb.py`), `cpio`, `fakeroot`, `binutils` (`readelf`), `gcc` (host compiler). Optional for `make sdcard` FAT image generation: `dosfstools` (`mkfs.vfat`) and `mtools` (`mcopy`).
-- **Frontend Tests**: `nodejs` (v18+ for `node --check` and `tests/test_web_input.mjs`).
+- **Runtime & Simulator**: `python3` (3.10+), `python3-pil` (Pillow), `python3-pyelftools` (`elftools`, required by `scripts/patch_imdb.py`), `cpio`, `fakeroot`, `binutils` (`readelf`), `gcc` (host compiler). Optional for FAT SD card image (`work/sd_card.img`): `dosfstools` (`mkfs.vfat`) and `mtools` (`mcopy`).
 - **Upstream Base Build (first-time only)**: `build-essential`, `ninja-build`, `meson`, `pkg-config`, `libglib2.0-dev`, `libpixman-1-dev`, `e2fsprogs` (`debugfs`), `p7zip-full`, `patch`, `git`, `curl`, `libssl-dev`, `libncurses-dev`, `bc`, `bison`, `flex`.
 
 ### ARMv7 Cross-Compiler Requirement (`ARM_CC`)
@@ -91,16 +90,14 @@ Expected output includes `ABI OK` for all three ARM guest binaries:
 - `work/bin/libmorton_dec.so` (host)
 - `work/sd_card.img`
 
-### Step 4: Verify Installation
+### Step 4: Check Readiness & Launch
 
 ```bash
-make test      # Host C (ASan+UBSan) + Python + JS unit tests (no QEMU required)
-make models    # List discovered camera targets and preflight readiness
-make doctor    # Inspect repo vs external resource readiness
-make test-e2e MODEL=zve10  # Boots real QEMU, verifies MENU, power OFF/ON, and persistence
+python3 sim.py doctor --model zve10
+python3 sim.py --model zve10 --lang cn --port 8750
 ```
 
-Once `make test-e2e` prints `E2E_VERIFY_PASS`, proceed to [Usage Guide](usage.md).
+Open `http://127.0.0.1:8750` in your browser and proceed to [Usage Guide](usage.md). For contributor regression tests (`make test`, `make test-e2e`), see [Development Guide](development.md).
 
 ## 4. Windows Setup (via WSL2)
 
@@ -134,8 +131,8 @@ Copy `Update_ZVE10V203.dmg` downloaded on Windows into the WSL2 submodule direct
 ```bash
 cp /mnt/c/Users/<WindowsUser>/Downloads/Update_ZVE10V203.dmg third_party/zve10-qemu/
 # Install Linux packages (Section 2), build third_party/zve10-qemu/work/ once, then:
-make build sdcard
-make test
+make
+python3 sim.py doctor --model zve10
 ```
 
 *(Optional)* If building QEMU/Linux inside WSL2 hits memory pressure, configure `%UserProfile%\.wslconfig` on Windows (e.g. `memory=8GB`) and run `wsl --shutdown` to apply.
