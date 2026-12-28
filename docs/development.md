@@ -33,14 +33,14 @@ Understanding which guest process is injected avoids subtle deadlocks:
 1. **Only `im.elf` is the target process**:
    - `/init` launches `/usr/bin/bootin.elf 'target=qemu ' amode=normal` with `LD_PRELOAD` containing `libuiobserve-sim.so` and `libsim-temp-stub.so`.
    - `bootin.elf` reads `/setting/mode/dmode` and `/setting/mode/preload`, calls `putenv("LD_PRELOAD=...")`, and `execve`s `im.elf`.
-   - `ui-observe-sim.c` intercepts `putenv`/`setenv` to keep `libuiobserve-sim.so` first and `libsim-temp-stub.so` last while preserving all external plugins in the middle.
+   - `gen1_astra/ui-observe-gen1.c` intercepts `putenv`/`setenv` to keep `libuiobserve-sim.so` first and `libsim-temp-stub.so` last while preserving all external plugins in the middle.
 2. **Never inject `/usr/bin/sim-shd` or shell subprocesses**:
    - Calling `fork()` inside multi-threaded `im.elf` (especially when `libmcheckb.so` is preloaded) deadlocks on malloc/pthread locks.
    - `/init` unsets `LD_PRELOAD` before launching `/usr/bin/sim-shd`. `sim_device_rpc.h` delegates `SH_EXEC` over `/tmp/.sim_shd.sock`.
    - `sim-shd` also provides built-in `pidof` and `ps` applets under `/tmp/.sim_bin` that read `/proc/<pid>/status` directly (zero `getdents64("/proc")`), avoiding a `PROC_STALE` kernel Oops in Sony's prebuilt 3.0.27 kernel that otherwise traps UART into `Exception>`.
 3. **Key Firmware IPC & UART Guards**:
    - `open`/`open64` intercept returns `EBUSY` for `/dev/ttyAM0` so Sony's `libosal_ulogio.so` cannot contend with `sim_transport_main` (which uses `SYS_open`).
-   - `cam_sim.h` stubs `VdfCh::getPanelOut` and `DataflowInfraCh::sndRcvAsyncDataflowMsg`, and `ui-observe-sim.c` frees `osal_snd_msg` messages on VDF DSP queue `0x0059000e` to prevent UI deadlocks when closing `MENU`.
+   - `cam_sim.h` stubs `VdfCh::getPanelOut` and `DataflowInfraCh::sndRcvAsyncDataflowMsg`, and `gen1_astra/ui-observe-gen1.c` frees `osal_snd_msg` messages on VDF DSP queue `0x0059000e` to prevent UI deadlocks when closing `MENU`.
 
 ## 4. Module-by-Module Development & Verification Workflow
 
@@ -75,7 +75,7 @@ Remember that `third_party/zve10-qemu/work/` is git-ignored; verify `git -C thir
 
 ## 6. Common Troubleshooting
 
-- **`verify_arm_abi.py` fails with `forbidden GLIBC versions`**: Your `ARM_CC` links symbols newer than `GLIBC_2.11`. Point `ARM_CC` to a GLIBC 2.11-compatible ARMv7 soft-float toolchain.
+- **`verify_guest_abi.py` fails with `forbidden GLIBC versions`**: Your `ARM_CC` links symbols newer than `GLIBC_2.11`. Point `ARM_CC` to a GLIBC 2.11-compatible ARMv7 soft-float toolchain.
 - **Missing `qemu-system-arm` or `Image`**: Ensure `third_party/zve10-qemu/work/` is built (or set `ZVE10_QEMU_DIR`).
 - **Port 8750 already in use**: Stop any existing `sim.py` / `qemu-system-arm` instance or pass `--port <port>`.
 - **Browser shows stale JS/HTML after editing `web/`**: Perform a hard reload; all `/js/*.js`, `/app.js`, and `/style.css` routes serve `Cache-Control: no-cache`.

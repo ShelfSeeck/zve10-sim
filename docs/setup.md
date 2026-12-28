@@ -23,7 +23,7 @@ Required packages on Linux x86_64 (Debian/Ubuntu names; install equivalents on o
 
 ### ARMv7 Cross-Compiler Requirement (`ARM_CC`)
 
-Sony ZV-E10 FW 2.03 ships **ARMv7 soft-float (EABI5) with GLIBC 2.11.2**. All guest binaries built in `c-harness/` must satisfy two rules verified automatically by `scripts/verify_arm_abi.py`:
+Sony ZV-E10 FW 2.03 ships **ARMv7 soft-float (EABI5) with GLIBC 2.11.2**. All guest binaries built in `c-harness/` must satisfy two rules verified automatically by `scripts/verify_guest_abi.py`:
 
 1. ELF header `Machine: ARM`, EABI5, **soft-float** (`e_flags & 0x00000400 == 0`).
 2. No symbol version requirement newer than `GLIBC_2.11` (no `GLIBC_2.12+`).

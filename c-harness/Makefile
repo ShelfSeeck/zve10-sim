@@ -2,10 +2,11 @@ ARM_CC ?= $(firstword $(wildcard $(abspath ../../.toolchains/arm-linux-gnueabi-b
 AARCH64_CC ?= $(firstword $(wildcard $(abspath ../../.toolchains/aarch64-linux-gnu-bin/aarch64-linux-gnu-gcc)) aarch64-linux-gnu-gcc)
 HOST_CC ?= gcc
 ZVE10_QEMU_DIR ?= $(firstword $(wildcard $(abspath ../third_party/zve10-qemu)) $(abspath ../../zve10-qemu))
-VERIFY_ABI ?= ../scripts/verify_arm_abi.py
 VERIFY_GUEST_ABI ?= ../scripts/verify_guest_abi.py
 
+MODEL ?= zve10
 OUT_ROOT := ../work/bin
+OUT_DIR := $(if $(filter zve10,$(MODEL)),$(OUT_ROOT),$(OUT_ROOT)/$(MODEL))
 TEST_BIN := $(OUT_ROOT)/test_c_harness
 
 COMMON_HDRS := common/sim_wire.h common/sim_b64.h common/sim_device_rpc.h
@@ -29,41 +30,6 @@ GEN3_MODELS := a7m5 a7v
 HOST_ASAN_CFLAGS := -O2 -g -fsanitize=address,undefined -Wall -Wextra -Werror
 .DEFAULT_GOAL := all
 
-# Legacy default (MODEL unset): build ZV-E10 outputs directly into ../work/bin/
-ifeq ($(strip $(MODEL)),)
-OUT_DIR := $(OUT_ROOT)
-
-all: $(OUT_DIR)/libuiobserve-sim.so $(OUT_DIR)/libsim-temp-stub.so $(OUT_DIR)/sim-shd $(OUT_DIR)/libmorton_dec.so
-
-$(OUT_DIR)/libuiobserve-sim.so: ui-observe-sim.c gen1_astra/ui-observe-gen1.c $(GEN1_HDRS) ../targets/zve10/harness/model_profile.h
-	@command -v $(ARM_CC) >/dev/null 2>&1 || { echo "[ERROR] Missing ARMv7 cross-compiler '$(ARM_CC)'. Install or set ARM_CC=/path/to/arm-linux-gnueabi-gcc." >&2; exit 1; }
-	@test -d "$(ZVE10_QEMU_DIR)/source/ui" || { echo "[ERROR] Missing upstream headers at '$(ZVE10_QEMU_DIR)/source/ui'. Run 'git submodule update --init' or set ZVE10_QEMU_DIR=/path/to/zve10-qemu." >&2; exit 1; }
-	@mkdir -p $(OUT_DIR)
-	$(ARM_CC) -shared -fPIC -O3 -funroll-loops -fomit-frame-pointer -march=armv7-a -mfloat-abi=soft \
-		-Wall -Wextra -Wno-unused-variable -Wno-format-truncation \
-		-I. -Igen1_astra -Icommon -I$(ZVE10_QEMU_DIR)/source/ui -I$(ZVE10_QEMU_DIR)/source/menu \
-		-o $@ ui-observe-sim.c -ldl -lpthread
-	python3 $(VERIFY_ABI) $@
-
-$(OUT_DIR)/libsim-temp-stub.so: common/sim_temp_stub.c
-	@command -v $(ARM_CC) >/dev/null 2>&1 || { echo "[ERROR] Missing ARMv7 cross-compiler '$(ARM_CC)'. Install or set ARM_CC=/path/to/arm-linux-gnueabi-gcc." >&2; exit 1; }
-	@mkdir -p $(OUT_DIR)
-	$(ARM_CC) -shared -fPIC -O3 -funroll-loops -fomit-frame-pointer -march=armv7-a -mfloat-abi=soft \
-		-Wall -Wextra \
-		-o $@ $< -ldl
-	python3 $(VERIFY_ABI) $@
-
-$(OUT_DIR)/sim-shd: common/sim_shd.c
-	@command -v $(ARM_CC) >/dev/null 2>&1 || { echo "[ERROR] Missing ARMv7 cross-compiler '$(ARM_CC)'. Install or set ARM_CC=/path/to/arm-linux-gnueabi-gcc." >&2; exit 1; }
-	@mkdir -p $(OUT_DIR)
-	$(ARM_CC) -O2 -march=armv7-a -mfloat-abi=soft \
-		-Wall -Wextra \
-		-o $@ $<
-	python3 $(VERIFY_ABI) $@
-
-else
-OUT_DIR := $(OUT_ROOT)/$(MODEL)
-
 ifneq ($(filter $(MODEL),$(GEN1_MODELS)),)
 MODEL_PROFILE := ../targets/$(MODEL)/harness/model_profile.h
 MODEL_PROFILE_INC := ../../targets/$(MODEL)/harness/model_profile.h
@@ -73,7 +39,7 @@ all: $(OUT_DIR)/libuiobserve-sim.so $(OUT_DIR)/libsim-temp-stub.so $(OUT_DIR)/si
 
 $(OUT_DIR)/libuiobserve-sim.so: gen1_astra/ui-observe-gen1.c $(GEN1_HDRS) $(MODEL_PROFILE)
 	@command -v $(ARM_CC) >/dev/null 2>&1 || { echo "[ERROR] Missing ARMv7 cross-compiler '$(ARM_CC)'. Install or set ARM_CC=/path/to/arm-linux-gnueabi-gcc." >&2; exit 1; }
-	@test -d "$(MODEL_UPSTREAM_DIR)/source/ui" || { echo "[ERROR] Missing upstream headers at '$(MODEL_UPSTREAM_DIR)/source/ui'. Fetch upstream or set ZVE10_QEMU_DIR=/path/to/zve10-qemu." >&2; exit 1; }
+	@test -d "$(MODEL_UPSTREAM_DIR)/source/ui" || { echo "[ERROR] Missing upstream headers at '$(MODEL_UPSTREAM_DIR)/source/ui'. Run 'git submodule update --init' or set ZVE10_QEMU_DIR=/path/to/zve10-qemu." >&2; exit 1; }
 	@mkdir -p $(OUT_DIR)
 	$(ARM_CC) -shared -fPIC -O3 -funroll-loops -fomit-frame-pointer -march=armv7-a -mfloat-abi=soft \
 		-Wall -Wextra -Wno-unused-variable -Wno-format-truncation \
@@ -136,10 +102,6 @@ $(OUT_DIR)/sim-shd: common/sim_shd.c
 
 else
 $(error Unsupported MODEL='$(MODEL)'. Supported: $(GEN1_MODELS) $(GEN2_MODELS) $(GEN3_MODELS))
-endif
-
-$(OUT_DIR):
-	mkdir -p $(OUT_DIR)
 endif
 
 $(OUT_ROOT):

@@ -33,14 +33,14 @@
 1. **唯一需要注入的目标进程是 `im.elf`**：
    - `/init` 携带 `libuiobserve-sim.so` 与 `libsim-temp-stub.so` 启动原厂 `/usr/bin/bootin.elf 'target=qemu ' amode=normal`；
    - `bootin.elf` 读取 `/setting/mode/dmode` 与 `/setting/mode/preload`，调用 `putenv("LD_PRELOAD=...")` 并 `execve` 拉起 `im.elf`；
-   - `ui-observe-sim.c` 拦截 `putenv`/`setenv`，确保 `libuiobserve-sim.so` 居首、`libsim-temp-stub.so` 居尾，同时完整保留中间的外部插件列表。
+   - `gen1_astra/ui-observe-gen1.c` 拦截 `putenv`/`setenv`，确保 `libuiobserve-sim.so` 居首、`libsim-temp-stub.so` 居尾，同时完整保留中间的外部插件列表。
 2. **严禁向 `/usr/bin/sim-shd` 或 shell 子命令注入 `LD_PRELOAD`**：
    - 在多线程 `im.elf`（尤其同时预加载 `libmcheckb.so` 时）直接调用 `fork()` 容易触发 malloc/pthread 锁死锁；
    - `/init` 在拉起 `/usr/bin/sim-shd` 前显式 `unset LD_PRELOAD`，`sim_device_rpc.h` 通过 `/tmp/.sim_shd.sock` 委托执行命令；
    - `sim-shd` 同时在 `/tmp/.sim_bin` 提供内置 `pidof` 与 `ps`，直接按数字遍历 `/proc/<pid>/status`（零 `getdents64("/proc")` 调用），避开索尼预编译 3.0.27 内核的 `PROC_STALE` 空指针 Oops 与串口 `Exception>` 冻结。
 3. **关键固件 IPC 与串口防护**：
    - `open`/`open64` 拦截对 `/dev/ttyAM0` 返回 `EBUSY`，防止原厂 `libosal_ulogio.so` 与 `sim_transport_main`（走 `SYS_open`）争抢串口；
-   - `cam_sim.h` 拦截 `VdfCh::getPanelOut` 与 `DataflowInfraCh::sndRcvAsyncDataflowMsg`，`ui-observe-sim.c` 立即释放 VDF DSP 队列 `0x0059000e` 上的消息，彻底解决关闭 `MENU` 时的 UI 线程死锁与 `vpool` 耗尽。
+   - `cam_sim.h` 拦截 `VdfCh::getPanelOut` 与 `DataflowInfraCh::sndRcvAsyncDataflowMsg`，`gen1_astra/ui-observe-gen1.c` 立即释放 VDF DSP 队列 `0x0059000e` 上的消息，彻底解决关闭 `MENU` 时的 UI 线程死锁与 `vpool` 耗尽。
 
 ## 4. 分模块改动与验证闭环
 
@@ -75,7 +75,7 @@ git add third_party/zve10-qemu
 
 ## 6. 常见问题排查
 
-- **`verify_arm_abi.py` 报错 `forbidden GLIBC versions`**：当前 `ARM_CC` 引入了高于 `GLIBC_2.11` 的符号，请切换为兼容 GLIBC 2.11 的 ARMv7 软浮点工具链。
+- **`verify_guest_abi.py` 报错 `forbidden GLIBC versions`**：当前 `ARM_CC` 引入了高于 `GLIBC_2.11` 的符号，请切换为兼容 GLIBC 2.11 的 ARMv7 软浮点工具链。
 - **找不到 `qemu-system-arm` 或 `Image`**：确认已在 `third_party/zve10-qemu/work/` 完成首次构建，或显式设置 `ZVE10_QEMU_DIR`。
 - **8750 端口被占用**：停止残留的 `sim.py` / `qemu-system-arm` 进程，或使用 `--port <端口>` 指定其他端口。
 - **改完 `web/` 浏览器样式或脚本没生效**：强制刷新即可，`/js/*.js`、`/app.js` 与 `/style.css` 默认返回 `Cache-Control: no-cache`。

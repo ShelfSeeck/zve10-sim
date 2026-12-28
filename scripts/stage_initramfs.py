@@ -11,10 +11,10 @@ import subprocess
 from pathlib import Path
 
 try:
-    from .make_nand import ensure_nand_dir
+    from .make_nand import _resolve_zve10_qemu_dir, ensure_nand_dir
     from .patch_imdb import patch_imdb
 except ImportError:
-    from make_nand import ensure_nand_dir
+    from make_nand import _resolve_zve10_qemu_dir, ensure_nand_dir
     from patch_imdb import patch_imdb
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -35,27 +35,6 @@ DEFAULT_KMODS: list[str] = [
     "/usr/kmod/grm_ma.ko",
     "/usr/kmod/grm_gles.ko",
 ]
-
-
-def _resolve_zve10_qemu_dir() -> Path:
-    env_dir = os.environ.get("ZVE10_QEMU_DIR")
-    if env_dir:
-        return Path(env_dir)
-    for cand in (
-        ROOT / "external" / "upstreams" / "zve10-qemu",
-        ROOT / "third_party" / "zve10-qemu",
-        ROOT.parent / "zve10-qemu",
-    ):
-        if cand.is_dir():
-            try:
-                next(cand.iterdir())
-                return cand
-            except (StopIteration, OSError):
-                continue
-    sub_dir = ROOT / "third_party" / "zve10-qemu"
-    if sub_dir.is_dir():
-        return sub_dir
-    return ROOT.parent / "zve10-qemu"
 
 
 ZVE10_QEMU = _resolve_zve10_qemu_dir()

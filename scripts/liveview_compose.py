@@ -92,7 +92,7 @@ def fnv1a64_bytes(data: bytes | bytearray | memoryview) -> int:
 
 
 def hash_frame64(raw_bytes: bytes) -> int:
-    """Fast 64-bit frame dedup hash matching c-harness/morton_dec.c word-wise FNV-1a64."""
+    """Fast 64-bit frame dedup hash matching c-harness/common/frame_dec.c word-wise FNV-1a64."""
     if _hash_fn is not None:
         return int(_hash_fn(raw_bytes, len(raw_bytes)))
     n64 = len(raw_bytes) >> 3

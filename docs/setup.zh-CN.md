@@ -23,7 +23,7 @@ Linux x86_64 所需软件包（以 Debian/Ubuntu 命名为例，其他发行版�
 
 ### ARMv7 交叉编译器要求（`ARM_CC`）
 
-Sony ZV-E10 FW 2.03 采用 **ARMv7 软浮点（EABI5）与 GLIBC 2.11.2**。`c-harness/` 产出的客体二进制在编译后会自动经过 `scripts/verify_arm_abi.py` 校验，必须满足两条硬约束：
+Sony ZV-E10 FW 2.03 采用 **ARMv7 软浮点（EABI5）与 GLIBC 2.11.2**。`c-harness/` 产出的客体二进制在编译后会自动经过 `scripts/verify_guest_abi.py` 校验，必须满足两条硬约束：
 
 1. ELF 头为 `ARM`、EABI5、**软浮点**（`e_flags & 0x00000400 == 0`）。
 2. 不得引入高于 `GLIBC_2.11` 的符号版本（禁止 `GLIBC_2.12+`）。
