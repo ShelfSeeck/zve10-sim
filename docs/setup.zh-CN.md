@@ -1,0 +1,105 @@
+# 环境准备与编译指南
+
+[English](setup.md) | 简体中文
+
+本文说明在 Linux x86_64 主机上从零搭建环境时，哪些部分需要编译、依赖什么工具链，以及如何一次配齐运行基座。
+
+## 1. 哪些部分需要编译？
+
+按编译频率分为三层，边界清晰：
+
+| 层级 | 产物 | 编译频率 | 编译器 / 工具 |
+|---|---|---|---|
+| **上游基座**（`third_party/zve10-qemu/work/`） | `qemu-system-arm`、Linux 3.0.27 内核 `Image`、`dma330_stub.ko`、解包原厂 FW 2.03（`initramfs-ui/`、`setting/`、`libIMDB.so`、`fakeroot.state`） | **每台机器仅一次**（约 5.6 GB，被 git 忽略） | 宿主机 GCC + Ninja/Meson + ARM 内核工具链 + 官方 2.03 固件包 |
+| **本项目 C 底座**（`work/bin/`，`make build`） | `libuiobserve-sim.so`、`libsim-temp-stub.so`、`sim-shd`（ARMv7）；`libmorton_dec.so`（宿主机） | **约 2 秒**（仅修改 `c-harness/` 后重编） | ARMv7 软浮点 GCC（GLIBC `<= 2.11.2`）+ 宿主机 GCC |
+| **完全免编译** | `simcore/`、`scripts/`、`bin/sim-cam.py`、`sim.py`、`web/`、`work/sd_card.img` | 无需编译 | Python 3 + Pillow、Node.js（仅跑前端单测）、`make sdcard` |
+
+## 2. 宿主机依赖与工具链
+
+Linux x86_64 所需软件包（以 Debian/Ubuntu 命名为例，其他发行版安装对应包即可）：
+
+- **日常运行与编译本项目**：`python3`（3.10+）、`python3-pil`（Pillow）、`cpio`、`fakeroot`、`e2fsprogs`（`mke2fs`/`debugfs`）、`binutils`（`readelf`）、`gcc`（宿主机编译器）。
+- **前端测试**：`nodejs`（v18+，用于 `node --check` 与 `tests/test_web_input.mjs`）。
+- **首次构建上游基座**：`build-essential`、`ninja-build`、`meson`、`pkg-config`、`libglib2.0-dev`、`libpixman-1-dev`、`p7zip-full`、`patch`、`git`、`curl`、`libssl-dev`、`libncurses-dev`、`bc`、`bison`、`flex`。
+
+### ARMv7 交叉编译器要求（`ARM_CC`）
+
+Sony ZV-E10 FW 2.03 采用 **ARMv7 软浮点（EABI5）与 GLIBC 2.11.2**。`c-harness/` 产出的客体二进制在编译后会自动经过 `scripts/verify_arm_abi.py` 校验，必须满足两条硬约束：
+
+1. ELF 头为 `ARM`、EABI5、**软浮点**（`e_flags & 0x00000400 == 0`）。
+2. 不得引入高于 `GLIBC_2.11` 的符号版本（禁止 `GLIBC_2.12+`）。
+
+> 注意：现代 Linux 发行版自带的 `arm-linux-gnueabi-gcc` 常会链接到较新的 GLIBC 符号（如 `2.17+` / `2.28+`）。请使用兼容 GLIBC 2.11 的 ARMv7 软浮点工具链，并通过 `ARM_CC=/path/to/arm-linux-gnueabi-gcc` 指定（或放置在与 `zve10-sim` 同级的 `../.toolchains/arm-linux-gnueabi-bin/arm-linux-gnueabi-gcc`）。
+
+## 3. 从零搭建步骤
+
+### 第 1 步：克隆仓库与 Submodule
+
+```bash
+git clone --recursive <repo-url>
+cd zve10-sim
+```
+
+若克隆时未加 `--recursive`，事后补拉 submodule：
+
+```bash
+git submodule update --init --depth 1
+```
+
+### 第 2 步：构建上游 QEMU、内核与原厂固件基座（一次性）
+
+索尼官方固件（`Update_ZVE10V203.dmg`）和编译产物不包含在 Git 中。进入 `third_party/zve10-qemu/`，按其 `docs/setup.md` 完成一次构建：
+
+```bash
+cd third_party/zve10-qemu
+# 1. 将官方 Sony ZV-E10 FW 2.03 的 Update_ZVE10V203.dmg 放到 third_party/zve10-qemu/
+# 2. 按 third_party/zve10-qemu/docs/setup.md 完成固件解包、initramfs-ui 组装、
+#    Linux 3.0.27 内核 + dma330_stub.ko 编译，以及打补丁的 qemu-system-arm 编译。
+cd ../..
+```
+
+`zve10-sim` 实际只消费 `third_party/zve10-qemu/work/` 中的以下 7 份产物（以及 `source/{ui,menu}/` 下的 4 个头文件）：
+
+- `work/qemu-src/build-zve10/qemu-system-arm`
+- `work/kbuild-ui/arch/arm/boot/Image`
+- `work/initramfs-ui/`
+- `work/usr/lib/libIMDB.so`
+- `work/fakeroot.state`
+- `work/setting/`
+- `work/unpacked/firmware.tar_unpacked/0110_backup/SYSASTRA-DSLR/RK/`
+
+#### 路径自动解析顺序
+
+`simcore/config.py`、`scripts/` 与 `c-harness/Makefile` 按以下优先级自动定位 `zve10-qemu`：
+
+1. 环境变量 `ZVE10_QEMU_DIR`（若显式设置）。
+2. `<仓库根>/third_party/zve10-qemu`（默认 submodule 目录）。
+3. `<仓库根>/../zve10-qemu`（旧旁路目录回退）。
+
+如需单独指定内核或 QEMU 路径，也可设置 `ZVE10_QEMU_BIN` 与 `ZVE10_KERNEL`。
+
+### 第 3 步：编译本项目 C 底座与虚拟 SD 卡镜像
+
+```bash
+# 若交叉编译器不在 PATH 或 ../.toolchains/ 下，可先指定 ARM_CC：
+# export ARM_CC=/path/to/arm-linux-gnueabi-gcc
+
+make build sdcard
+```
+
+成功后会看到 3 个 ARM 产物均打印 `ABI OK`，最终生成：
+
+- `work/bin/libuiobserve-sim.so`
+- `work/bin/libsim-temp-stub.so`
+- `work/bin/sim-shd`
+- `work/bin/libmorton_dec.so`（宿主机库）
+- `work/sd_card.img`
+
+### 第 4 步：验证环境就绪
+
+```bash
+make test      # 宿主机 Python + JS 单元测试（无需启动 QEMU）
+make test-e2e  # 拉起真实 QEMU 验证开机、MENU、开关机与持久化
+```
+
+看到 `E2E_VERIFY_PASS` 即表示整套环境可用，日常操作请继续阅读 [使用流程指南](usage.zh-CN.md)。

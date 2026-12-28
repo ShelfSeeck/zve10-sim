@@ -1,0 +1,105 @@
+# Environment Setup & Build Guide
+
+English | [简体中文](setup.zh-CN.md)
+
+This guide explains what needs to be compiled, what tools are required on Linux x86_64, and how to prepare the runtime base from scratch.
+
+## 1. What Needs to Be Compiled?
+
+Everything falls into three clear tiers:
+
+| Tier | Artifacts | Frequency | Compiler / Tool |
+|---|---|---|---|
+| **Upstream Base** (`third_party/zve10-qemu/work/`) | `qemu-system-arm`, Linux 3.0.27 `Image`, `dma330_stub.ko`, unpacked FW 2.03 (`initramfs-ui/`, `setting/`, `libIMDB.so`, `fakeroot.state`) | **Once per machine** (~5.6 GB on disk, git-ignored) | Host GCC + Ninja/Meson + ARM kernel toolchain + official FW 2.03 DMG |
+| **Simulator C Harness** (`work/bin/` via `make build`) | `libuiobserve-sim.so`, `libsim-temp-stub.so`, `sim-shd` (ARMv7); `libmorton_dec.so` (Host) | **~2 seconds** whenever `c-harness/` changes | ARMv7 soft-float GCC (GLIBC `<= 2.11.2`) + Host GCC |
+| **No Compilation** | `simcore/`, `scripts/`, `bin/sim-cam.py`, `sim.py`, `web/`, `work/sd_card.img` | Never compiled | Python 3 + Pillow, Node.js (tests only), `make sdcard` |
+
+## 2. Host Prerequisites
+
+Required packages on Linux x86_64 (Debian/Ubuntu names; install equivalents on other distros):
+
+- **Runtime & Simulator**: `python3` (3.10+), `python3-pil` (Pillow), `cpio`, `fakeroot`, `e2fsprogs` (`mke2fs`/`debugfs`), `binutils` (`readelf`), `gcc` (host compiler).
+- **Frontend Tests**: `nodejs` (v18+ for `node --check` and `tests/test_web_input.mjs`).
+- **Upstream Base Build (first-time only)**: `build-essential`, `ninja-build`, `meson`, `pkg-config`, `libglib2.0-dev`, `libpixman-1-dev`, `p7zip-full`, `patch`, `git`, `curl`, `libssl-dev`, `libncurses-dev`, `bc`, `bison`, `flex`.
+
+### ARMv7 Cross-Compiler Requirement (`ARM_CC`)
+
+Sony ZV-E10 FW 2.03 ships **ARMv7 soft-float (EABI5) with GLIBC 2.11.2**. All guest binaries built in `c-harness/` must satisfy two rules verified automatically by `scripts/verify_arm_abi.py`:
+
+1. ELF header `Machine: ARM`, EABI5, **soft-float** (`e_flags & 0x00000400 == 0`).
+2. No symbol version requirement newer than `GLIBC_2.11` (no `GLIBC_2.12+`).
+
+> Note: Modern distro `arm-linux-gnueabi-gcc` often links against newer GLIBC symbols (`GLIBC_2.17+` or `2.28+`). Use a GLIBC 2.11-compatible ARMv7 soft-float sysroot/toolchain and pass it via `ARM_CC=/path/to/arm-linux-gnueabi-gcc` (or place it at `../.toolchains/arm-linux-gnueabi-bin/arm-linux-gnueabi-gcc` relative to `zve10-sim`).
+
+## 3. Step-by-Step First-Time Setup
+
+### Step 1: Clone with Submodule
+
+```bash
+git clone --recursive <repo-url>
+cd zve10-sim
+```
+
+If cloned without `--recursive`, initialize the submodule afterward:
+
+```bash
+git submodule update --init --depth 1
+```
+
+### Step 2: Prepare the Upstream QEMU / Kernel / Firmware Base (One-Time)
+
+Official Sony firmware (`Update_ZVE10V203.dmg`) and compiled images are not stored in Git. Follow `third_party/zve10-qemu/docs/setup.md` inside `third_party/zve10-qemu/` to build the base artifacts once:
+
+```bash
+cd third_party/zve10-qemu
+# 1. Place official Sony ZV-E10 FW 2.03 Update_ZVE10V203.dmg in third_party/zve10-qemu/
+# 2. Extract firmware, build initramfs-ui, compile Linux 3.0.27 Image + dma330_stub.ko,
+#    and compile patched qemu-system-arm per third_party/zve10-qemu/docs/setup.md.
+cd ../..
+```
+
+`zve10-sim` only consumes the following 7 outputs from `third_party/zve10-qemu/work/` (plus 4 headers in `source/{ui,menu}/`):
+
+- `work/qemu-src/build-zve10/qemu-system-arm`
+- `work/kbuild-ui/arch/arm/boot/Image`
+- `work/initramfs-ui/`
+- `work/usr/lib/libIMDB.so`
+- `work/fakeroot.state`
+- `work/setting/`
+- `work/unpacked/firmware.tar_unpacked/0110_backup/SYSASTRA-DSLR/RK/`
+
+#### Path Resolution Priority
+
+`simcore/config.py`, `scripts/`, and `c-harness/Makefile` locate `zve10-qemu` in this order:
+
+1. `ZVE10_QEMU_DIR` environment variable (if explicitly set).
+2. `<repo>/third_party/zve10-qemu` (default submodule path).
+3. `<repo>/../zve10-qemu` (legacy sibling fallback).
+
+You can also override `ZVE10_QEMU_BIN` and `ZVE10_KERNEL` directly if needed.
+
+### Step 3: Build `zve10-sim` C Harness & Virtual SD Image
+
+```bash
+# Optional if toolchain is not on PATH or ../.toolchains/:
+# export ARM_CC=/path/to/arm-linux-gnueabi-gcc
+
+make build sdcard
+```
+
+Expected output includes `ABI OK` for all three ARM guest binaries:
+
+- `work/bin/libuiobserve-sim.so`
+- `work/bin/libsim-temp-stub.so`
+- `work/bin/sim-shd`
+- `work/bin/libmorton_dec.so` (host)
+- `work/sd_card.img`
+
+### Step 4: Verify Installation
+
+```bash
+make test      # Host Python + JS unit tests (no QEMU required)
+make test-e2e  # Boots real QEMU, verifies MENU, power OFF/ON, and persistence
+```
+
+Once `make test-e2e` prints `E2E_VERIFY_PASS`, proceed to [Usage Guide](usage.md).
