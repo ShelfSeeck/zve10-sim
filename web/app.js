@@ -36,14 +36,12 @@ const state = {
   flipped: 0,
   rec: 0,
   expMode: 1,
-  shootMode: 0,
   lastPluginLog: '',
   lastHarnessLog: '',
   logsOpen: false,
   doctorOpen: false,
   camOpen: false,
   streamErrors: 0,
-  fallbackAbort: null,
   onModelDetected: null,
 };
 
@@ -393,14 +391,13 @@ async function applyTargetSchema(renderer) {
   try {
     const schema = await apiGet('/api/target/schema');
     if (schema && (schema.body || schema.id)) {
-      state.fallbackAbort?.abort();
-      state.fallbackAbort = null;
       const normalized = renderer.render(schema);
+      el.btnPower = $('#btn-power');
       state.currentModel = normalized.id;
       document.title = normalized.name || `Sony ${normalized.id.toUpperCase()}`;
     }
   } catch {
-    // Graceful fallback: keep initial ZV-E10 static HTML if /api/target/schema is unavailable
+    showToast(el.toastRegion, '加载机身布局失败');
   }
 }
 

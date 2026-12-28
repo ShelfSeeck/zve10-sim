@@ -253,14 +253,6 @@ export class BodyRenderer {
       this._controller.attachWindowGuards(this._win, this._doc, signal);
     }
 
-    // Remove any static fallback hotspots on first dynamic render
-    for (const stage of [this._topStage, this._rearStage]) {
-      if (!stage?.querySelectorAll) continue;
-      for (const old of stage.querySelectorAll('.hotspot, .hotspot-dial, .hotspot-wheel-ring, .hotspot-mode-dial, .hotspot-multi-switch')) {
-        old.remove();
-      }
-    }
-
     // Render top & rear backdrops (real photo or pure JS SVG)
     setStageBackdrop(
       this._topStage,
