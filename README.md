@@ -54,3 +54,9 @@ make test-e2e  # Full QEMU boot, MENU, power cycle, and persistence check
 | Environment Setup & Build Matrix | [docs/setup.md](docs/setup.md) | [docs/setup.zh-CN.md](docs/setup.zh-CN.md) |
 | Usage, Console, Plugin Lifecycle & Fidelity | [docs/usage.md](docs/usage.md) | [docs/usage.zh-CN.md](docs/usage.zh-CN.md) |
 | Architecture, Guest Injection & Development | [docs/development.md](docs/development.md) | [docs/development.zh-CN.md](docs/development.zh-CN.md) |
+
+## Acknowledgments & Vision
+
+- Thanks to [`chocotan/zve10-qemu`](https://github.com/chocotan/zve10-qemu) for pioneering the ZV-E10 QEMU machine model, Linux 3.0.27 kernel adaptation, firmware extraction workflow, and initial UI rasterization foundation.
+- Thanks to the broader Sony camera reverse-engineering and open-source tooling community—including `fwtool.py`, `camtool` / PMCA tooling, and community plugin projects—for the ideas, protocols, and inspiration behind this workbench.
+- We hope this virtual camera testbed makes both traditional coding and vibe coding for Sony camera plugins and firmware experiments faster, safer, and far more accessible without constantly risking or re-plugging physical hardware.
