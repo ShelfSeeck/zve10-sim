@@ -103,3 +103,61 @@ make test-e2e  # 拉起真实 QEMU 验证开机、MENU、开关机与持久化
 ```
 
 看到 `E2E_VERIFY_PASS` 即表示整套环境可用，日常操作请继续阅读 [使用流程指南](usage.zh-CN.md)。
+
+## 4. Windows 环境搭建（通过 WSL2）
+
+原厂固件根目录包含 Linux 字符设备节点与 POSIX 权限，不能直接展开在 Windows NTFS 分区上。Windows 10/11 推荐在 **WSL2（Ubuntu）** 中运行模拟器本体，同时直接在 Windows 浏览器和 PowerShell 中无感使用。
+
+### 第 1 步：安装 WSL2 与 Ubuntu
+
+以管理员身份打开 Windows PowerShell 执行（如提示重启请按要求重启）：
+
+```powershell
+wsl --install -d Ubuntu
+wsl -l -v   # 确认 Ubuntu 的 VERSION 为 2
+```
+
+### 第 2 步：克隆到 WSL2 Linux 文件系统（切勿放在 `/mnt/c/`）
+
+打开 **Ubuntu（WSL2）** 终端，把仓库克隆到 Linux 家目录（`~/`）下，**不要**放在 `/mnt/c/` 中：
+
+```bash
+mkdir -p ~/projects && cd ~/projects
+git clone --recursive <repo-url>
+cd zve10-sim
+```
+
+> 为什么不能放 `/mnt/c/`？跨 NTFS/DrvFs 挂载层会导致固件解包所需的 POSIX 权限和设备节点丢失，同时会让 QEMU 与内核编译的磁盘读写速度大幅下降。
+
+### 第 3 步：复制官方固件并在 WSL2 内完成构建
+
+把在 Windows 侧下载好的 `Update_ZVE10V203.dmg` 复制进 WSL2 内的 submodule 目录，随后完全按第 2 节与第 3 节的 Linux 步骤执行：
+
+```bash
+cp /mnt/c/Users/<Windows用户名>/Downloads/Update_ZVE10V203.dmg third_party/zve10-qemu/
+# 按第 2 节安装依赖，完成一次 third_party/zve10-qemu/work/ 构建，然后执行：
+make build sdcard
+make test
+```
+
+*（可选）* 若在 WSL2 中编译 QEMU/内核时内存吃紧，可在 Windows 的 `%UserProfile%\.wslconfig` 中提高内存上限（例如 `memory=8GB`），再于 PowerShell 运行 `wsl --shutdown` 生效。
+
+### 第 4 步：在 WSL2 启动，在 Windows 浏览器与 PowerShell 控制
+
+1. 在 Ubuntu（WSL2）终端启动模拟器：
+   ```bash
+   python3 sim.py --lang cn --scene scenic --port 8750
+   ```
+2. 直接用 Windows 本机的 Edge / Chrome 打开 `http://127.0.0.1:8750`（WSL2 自动转发 `localhost` 端口）。
+3. `bin/sim-cam.py` 为纯 Python HTTP 客户端，也可以直接在原生 Windows PowerShell / CMD 中操控 WSL2 里的模拟器：
+   ```powershell
+   python \\wsl$\Ubuntu\home\<Linux用户名>\projects\zve10-sim\bin\sim-cam.py info
+   ```
+
+## 5. 权威参考资料
+
+- **上游 QEMU 基座**：[`chocotan/zve10-qemu`](https://github.com/chocotan/zve10-qemu)（另见本地 `third_party/zve10-qemu/docs/setup.md` 与 `third_party/zve10-qemu/THIRD-PARTY.md`）
+- **索尼固件解包工具**：[`DavidBuchanan314/fwtool.py`](https://github.com/DavidBuchanan314/fwtool.py)
+- **ARM 交叉编译工具链**：[Bootlin 预构建工具链](https://toolchains.bootlin.com/)
+- **QEMU ARM 系统仿真官方文档**：[QEMU ARM Target Documentation](https://www.qemu.org/docs/master/system/target-arm.html)
+- **微软官方 WSL2 文档**：[安装 WSL](https://learn.microsoft.com/zh-cn/windows/wsl/install) · [跨 Windows 和 Linux 文件系统工作](https://learn.microsoft.com/zh-cn/windows/wsl/filesystems) · [使用 WSL 访问网络应用](https://learn.microsoft.com/zh-cn/windows/wsl/networking)

@@ -104,3 +104,10 @@ python3 sim.py --lang cn --factory-reset --port 8750
 | CMOS 传感器、ISP、对焦与真实拍录 | **软件桩** | 取景画面由静态背景图与原厂透明 UI 合成；快门、P/A/S/M、`REC` 与温度由软件桩控制，不产出真实照片或视频文件。 |
 | 图形加速引擎与 VDF DSP 通信 | **软件桩** | `c-harness/` 中的软件光栅化与 VDF IPC 桩替代缺失的硬件引擎（避免无画面或关闭菜单死锁）。 |
 | USB MTP/PTP、Wi-Fi/蓝牙、物理 MMC、`ssboot` | **等价模拟 / 未模拟** | `camtool` 在接口层由 HTTP + 串口 RPC 等价模拟；存储持久化走宿主机目录而非物理 MMC 驱动；`--strict-warmboot` 通过 `nolt` 模拟跳过 `preload`，不做内核休眠快照恢复。 |
+
+## 6. 权威参考资料
+
+- **上游 ZV-E10 QEMU 基座**：[`chocotan/zve10-qemu`](https://github.com/chocotan/zve10-qemu)
+- **索尼相机逆向与 USB 工具生态**：[`ma1co/Sony-PMCA-RE`](https://github.com/ma1co/Sony-PMCA-RE)
+- **索尼固件解包工具**：[`DavidBuchanan314/fwtool.py`](https://github.com/DavidBuchanan314/fwtool.py)
+- **Windows（WSL2）与 PowerShell 使用**：[环境准备指南 — Windows（WSL2）](setup.zh-CN.md#4-windows-环境搭建通过-wsl2)

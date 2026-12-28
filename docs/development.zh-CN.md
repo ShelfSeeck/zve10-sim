@@ -74,3 +74,12 @@ git add third_party/zve10-qemu
 - **8750 端口被占用**：停止残留的 `sim.py` / `qemu-system-arm` 进程，或使用 `--port <端口>` 指定其他端口。
 - **改完 `web/` 浏览器样式或脚本没生效**：强制刷新即可，`/js/*.js`、`/app.js` 与 `/style.css` 默认返回 `Cache-Control: no-cache`。
 - **排查启动异常**：优先查看 `work/qemu-stderr.log` 以及网页日志抽屉（`/api/logs`）。
+
+## 6. 权威技术参考
+
+- **QEMU 监控协议（QMP）**：[QEMU QMP Reference Manual](https://www.qemu.org/docs/master/interop/qemu-qmp-ref.html)
+- **QEMU ARM 系统仿真文档**：[QEMU ARM Target Documentation](https://www.qemu.org/docs/master/system/target-arm.html)
+- **ARM 32 位 EABI 与调用约定**：[ARM ABI Specifications（`ARM-software/abi-aa`，AAPCS32）](https://github.com/ARM-software/abi-aa)
+- **Linux `/proc/<pid>/pagemap` 页表接口**：[Linux Kernel Documentation — Examining Process Page Tables](https://www.kernel.org/doc/html/latest/admin-guide/mm/pagemap.html)
+- **浏览器指针捕获与触控事件模型**：[MDN Web Docs — Pointer Events](https://developer.mozilla.org/en-US/docs/Web/API/Pointer_events)
+- **上游 QEMU 机型与固件基座**：[`chocotan/zve10-qemu`](https://github.com/chocotan/zve10-qemu)

@@ -74,3 +74,12 @@ Remember that `third_party/zve10-qemu/work/` is git-ignored; verify `git -C thir
 - **Port 8750 already in use**: Stop any existing `sim.py` / `qemu-system-arm` instance or pass `--port <port>`.
 - **Browser shows stale JS/HTML after editing `web/`**: Perform a hard reload; all `/js/*.js`, `/app.js`, and `/style.css` routes serve `Cache-Control: no-cache`.
 - **Inspecting QEMU boot errors**: Check `work/qemu-stderr.log` and the web UI Logs drawer (`/api/logs`).
+
+## 6. Authoritative Technical References
+
+- **QEMU Monitor Protocol (QMP)**: [QEMU QMP Reference Manual](https://www.qemu.org/docs/master/interop/qemu-qmp-ref.html)
+- **QEMU ARM System Emulation**: [QEMU ARM Target Documentation](https://www.qemu.org/docs/master/system/target-arm.html)
+- **ARM 32-bit EABI / Calling Convention**: [ARM ABI Specifications (`ARM-software/abi-aa`, AAPCS32)](https://github.com/ARM-software/abi-aa)
+- **Linux `/proc/<pid>/pagemap` Interface**: [Linux Kernel Documentation — Examining Process Page Tables](https://www.kernel.org/doc/html/latest/admin-guide/mm/pagemap.html)
+- **Browser Pointer Capture & Touch Model**: [MDN Web Docs — Pointer Events](https://developer.mozilla.org/en-US/docs/Web/API/Pointer_events)
+- **Upstream Machine & Firmware Base**: [`chocotan/zve10-qemu`](https://github.com/chocotan/zve10-qemu)

@@ -103,3 +103,61 @@ make test-e2e  # Boots real QEMU, verifies MENU, power OFF/ON, and persistence
 ```
 
 Once `make test-e2e` prints `E2E_VERIFY_PASS`, proceed to [Usage Guide](usage.md).
+
+## 4. Windows Setup (via WSL2)
+
+The firmware rootfs contains Linux character device nodes and POSIX permissions that cannot live on Windows NTFS. On Windows 10/11, run the simulator inside **WSL2 (Ubuntu)** while using your native Windows browser and optional PowerShell scripts seamlessly.
+
+### Step 1: Install WSL2 + Ubuntu
+
+Run in an elevated Windows PowerShell, then reboot if prompted:
+
+```powershell
+wsl --install -d Ubuntu
+wsl -l -v   # Confirm VERSION is 2
+```
+
+### Step 2: Clone Inside the WSL2 Linux Filesystem (Never `/mnt/c/`)
+
+Open the **Ubuntu (WSL2)** terminal and store the repository under your Linux home directory (`~/`), **not** under `/mnt/c/`:
+
+```bash
+mkdir -p ~/projects && cd ~/projects
+git clone --recursive <repo-url>
+cd zve10-sim
+```
+
+> Why not `/mnt/c/`? Crossing the NTFS/DrvFs layer breaks POSIX permissions/device nodes needed by firmware extraction and causes severe I/O slowdown during QEMU and kernel builds.
+
+### Step 3: Copy Official Firmware & Build Inside WSL2
+
+Copy `Update_ZVE10V203.dmg` downloaded on Windows into the WSL2 submodule directory, then run the exact same Linux steps from Section 2 & Section 3:
+
+```bash
+cp /mnt/c/Users/<WindowsUser>/Downloads/Update_ZVE10V203.dmg third_party/zve10-qemu/
+# Install Linux packages (Section 2), build third_party/zve10-qemu/work/ once, then:
+make build sdcard
+make test
+```
+
+*(Optional)* If building QEMU/Linux inside WSL2 hits memory pressure, configure `%UserProfile%\.wslconfig` on Windows (e.g. `memory=8GB`) and run `wsl --shutdown` to apply.
+
+### Step 4: Run in WSL2, Control from Windows Browser & PowerShell
+
+1. Start the simulator inside Ubuntu (WSL2):
+   ```bash
+   python3 sim.py --lang cn --scene scenic --port 8750
+   ```
+2. Open `http://127.0.0.1:8750` directly in Windows Edge or Chrome—WSL2 forwards `localhost:8750` automatically.
+3. `bin/sim-cam.py` is pure Python over HTTP and also runs natively in Windows PowerShell/CMD against the WSL2 simulator:
+   ```powershell
+   python \\wsl$\Ubuntu\home\<LinuxUser>\projects\zve10-sim\bin\sim-cam.py info
+   ```
+
+## 5. Authoritative References
+
+- **Upstream QEMU Base**: [`chocotan/zve10-qemu`](https://github.com/chocotan/zve10-qemu) (and local `third_party/zve10-qemu/docs/setup.md`, `third_party/zve10-qemu/THIRD-PARTY.md`)
+- **Sony Firmware Unpacker**: [`DavidBuchanan314/fwtool.py`](https://github.com/DavidBuchanan314/fwtool.py)
+- **ARM Cross-Compilation Toolchains**: [Bootlin Prebuilt Toolchains](https://toolchains.bootlin.com/)
+- **QEMU ARM System Emulation**: [QEMU ARM Target Documentation](https://www.qemu.org/docs/master/system/target-arm.html)
+- **Microsoft Official WSL2 Guides**: [Install WSL](https://learn.microsoft.com/en-us/windows/wsl/install) · [Working Across Windows and Linux File Systems](https://learn.microsoft.com/en-us/windows/wsl/filesystems) · [WSL Networking](https://learn.microsoft.com/en-us/windows/wsl/networking)

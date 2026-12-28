@@ -104,3 +104,10 @@ The bottom strip provides quick simulation controls: backdrop (`实景/色卡/�
 | CMOS sensor, ISP, AF, photo/video capture | **Stubbed** | Live view composites a static backdrop under Sony's UI layer; `S1/S2`, `P/A/S/M`, `REC`, and temperature are controllable software stubs (no real RAW/MP4 recording). |
 | Graphics engine & VDF DSP IPC | **Stubbed** | Software rasterizer + VDF IPC stubs in `c-harness/` replace missing hardware accelerators. |
 | USB MTP/PTP, Wi-Fi/BLE, physical MMC, `ssboot` | **Approximated / Absent** | `camtool` is emulated at the API/CLI layer via HTTP + UART RPC; persistence uses host directories rather than PL181 MMC; `--strict-warmboot` emulates preload skipping via `nolt` rather than kernel hibernation snapshot restore. |
+
+## 6. Authoritative References
+
+- **Upstream ZV-E10 QEMU Base**: [`chocotan/zve10-qemu`](https://github.com/chocotan/zve10-qemu)
+- **Sony Camera Reverse-Engineering & USB Tooling**: [`ma1co/Sony-PMCA-RE`](https://github.com/ma1co/Sony-PMCA-RE)
+- **Sony Firmware Extraction Tool**: [`DavidBuchanan314/fwtool.py`](https://github.com/DavidBuchanan314/fwtool.py)
+- **Windows WSL2 Setup & PowerShell Usage**: [Setup Guide — Windows (WSL2)](setup.md#4-windows-setup-via-wsl2)

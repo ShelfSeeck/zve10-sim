@@ -107,6 +107,14 @@ def _cmd_sh(client: SimHttpClient, args: list[str]) -> int:
     return _run_sh(client, cmd, timeout=timeout)
 
 
+def _infer_upload_mode(local_p: Path, data: bytes) -> str:
+    if os.name == "nt":
+        if data.startswith(b"\x7fELF") or data.startswith(b"#!"):
+            return "0755"
+        return "0644"
+    return "0755" if os.access(local_p, os.X_OK) else "0644"
+
+
 def _cmd_put(client: SimHttpClient, args: list[str]) -> int:
     if len(args) < 2:
         print("usage: sim-cam.py put <local> <remote>", file=sys.stderr)
@@ -114,7 +122,7 @@ def _cmd_put(client: SimHttpClient, args: list[str]) -> int:
     local_p = Path(args[0])
     remote_p = args[1]
     data = local_p.read_bytes()
-    mode = "0755" if os.access(local_p, os.X_OK) else "0644"
+    mode = _infer_upload_mode(local_p, data)
     res = client.put(remote_p, data, mode=mode)
     if not res.get("ok"):
         print(res.get("error", "put failed"), file=sys.stderr)
@@ -288,6 +296,13 @@ def cmd_rpc(client: SimHttpClient) -> int:
 
 
 def main() -> int:
+    for stream in (sys.stdout, sys.stderr):
+        reconf = getattr(stream, "reconfigure", None)
+        if callable(reconf):
+            try:
+                reconf(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
     if len(sys.argv) < 2:
         print("usage: sim-cam.py <sh|put|get|cat|ls|rm|ps|dmesg|info|wait|reboot|rpc> [args...]")
         return 0

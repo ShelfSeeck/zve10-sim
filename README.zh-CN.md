@@ -30,7 +30,7 @@
 
 ## 快速启动
 
-> 首次使用前，需先在 `third_party/zve10-qemu/work/` 完成一次上游 QEMU、内核与官方固件基座构建，详见 [环境准备与编译指南](docs/setup.zh-CN.md)。
+> 支持 Linux x86_64 及 **Windows 10/11（通过 WSL2）**。首次使用前，需先在 `third_party/zve10-qemu/work/` 完成一次上游 QEMU、内核与官方固件基座构建，详见 [环境准备与编译指南](docs/setup.zh-CN.md)。
 
 ```bash
 git clone --recursive <repo-url>

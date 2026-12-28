@@ -210,6 +210,20 @@ class SimCamTests(unittest.TestCase):
         self.assertGreater(mod.SimHttpClient.GET_HTTP_TIMEOUT, 60.0)
         self.assertEqual(mod.SimHttpClient.GET_HTTP_TIMEOUT, 70.0)
 
+    def test_windows_upload_mode_inference(self) -> None:
+        spec = importlib.util.spec_from_file_location("sim_cam_mod_win", SIM_CAM)
+        mod = importlib.util.module_from_spec(spec)
+        assert spec and spec.loader
+        spec.loader.exec_module(mod)
+        orig_name = mod.os.name
+        try:
+            mod.os.name = "nt"
+            self.assertEqual(mod._infer_upload_mode(Path("libfoo.so"), b"\x7fELF\x01\x01"), "0755")
+            self.assertEqual(mod._infer_upload_mode(Path("run.sh"), b"#!/bin/sh\necho hi\n"), "0755")
+            self.assertEqual(mod._infer_upload_mode(Path("notes.txt"), b"hello"), "0644")
+        finally:
+            mod.os.name = orig_name
+
 
 if __name__ == "__main__":
     unittest.main()
