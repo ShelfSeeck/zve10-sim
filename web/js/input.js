@@ -50,20 +50,43 @@ const KEYBOARD_DIAL_MAP = {
   ']': { target: 'top', delta: 1 },
 };
 
-export function bindInput(state, el) {
-  const transport = new KeyTransport({
+export function createKeyTransport() {
+  return new KeyTransport({
     sendPress: (code) => apiPost('/api/key', { code, action: 'press' }),
     sendRelease: (code) => apiPost('/api/key', { code, action: 'release' }),
   });
+}
+
+export async function handlePowerAction(state, el, action) {
+  const res = await apiPost('/api/power', { action });
+  if (!res.ok) return;
+  const powered = Boolean(res.powered);
+  state.powered = powered;
+  el.btnPower = $('#btn-power') || el.btnPower;
+  el.btnPower?.setAttribute('aria-pressed', powered ? 'true' : 'false');
+  if (el.lcdFrame) el.lcdFrame.dataset.powered = powered ? '1' : '0';
+  if (!powered) {
+    el.lcdOverlay.hidden = true;
+    el.hdrMetric.textContent = '已关机';
+  } else {
+    el.lcdOverlay.hidden = false;
+    el.lcdOverlayText.textContent = '启动中…';
+  }
+}
+
+export function bindFallbackBodyInput(state, el, transport) {
+  state.fallbackAbort?.abort();
+  const ac = new AbortController();
+  state.fallbackAbort = ac;
+  const { signal } = ac;
 
   const controller = new HardwareInputController(transport);
-  controller.attachWindowGuards(window, document);
+  controller.attachWindowGuards(window, document, signal);
 
   const zoomW = $('#btn-zoom-w');
   const zoomT = $('#btn-zoom-t');
   const shutterBtn = $('#btn-top-shutter');
 
-  // 1. All physical camera body momentary buttons (excl. W/T rocker)
   for (const btn of $$('[data-hold-key]')) {
     if (btn === zoomW || btn === zoomT) continue;
     const code = btn.dataset.holdKey;
@@ -72,7 +95,6 @@ export function bindInput(state, el) {
     );
   }
 
-  // 2. Shutter button (S1 default, Shift for S2)
   if (shutterBtn) {
     controller.register(
       new MomentarySwitch({
@@ -84,7 +106,6 @@ export function bindInput(state, el) {
     );
   }
 
-  // 3. W/T Zoom Rocker Switch (hold + cross-slide)
   if (zoomW && zoomT) {
     controller.register(
       new RockerSwitch({
@@ -98,7 +119,6 @@ export function bindInput(state, el) {
     );
   }
 
-  // 4. Top Control Dial (linear slide + tap + wheel) & Rear Wheel (radial slide + wheel)
   const topDial = $('#top-dial-widget');
   if (topDial) {
     controller.register(
@@ -121,64 +141,13 @@ export function bindInput(state, el) {
     );
   }
 
-  // 5. Power Slide Toggle (left=off, right=on, tap/kbd=toggle)
   if (el.btnPower) {
     controller.register(
       new SlideToggle({
         el: el.btnPower,
-        onAction: async (action) => {
-          const res = await apiPost('/api/power', { action });
-          if (!res.ok) return;
-          const powered = Boolean(res.powered);
-          state.powered = powered;
-          el.btnPower.setAttribute('aria-pressed', powered ? 'true' : 'false');
-          el.lcdFrame.dataset.powered = powered ? '1' : '0';
-          if (!powered) {
-            el.lcdOverlay.hidden = true;
-            el.hdrMetric.textContent = '已关机';
-          } else {
-            el.lcdOverlay.hidden = false;
-            el.lcdOverlayText.textContent = '启动中…';
-          }
-        },
+        onAction: (action) => handlePowerAction(state, el, action),
       }),
     );
-  }
-
-  // 6. 640x480 Touchscreen Panel
-  controller.register(
-    new TouchPanel({
-      el: el.touchSurface,
-      hudEl: el.touchHud,
-      sendTouch: (action, pt) => apiPost('/api/touch', { action, x: pt.x, y: pt.y }),
-    }),
-  );
-
-  // 7. Bottom quick-action strip buttons (convenience single clicks & long-press macros)
-  el.stripWrap?.addEventListener('pointerdown', (e) => {
-    if (e.button !== 0 && e.pointerType === 'mouse') return;
-    const btn = e.target.closest('.flat-btn');
-    if (btn) flashActive(btn);
-  });
-
-  for (const btn of $$('[data-key]')) {
-    btn.addEventListener('click', () => apiPost('/api/key', { code: btn.dataset.key, action: 'click' }));
-  }
-
-  for (const btn of $$('[data-long-key]')) {
-    btn.addEventListener('click', () => {
-      apiPost('/api/key', {
-        code: btn.dataset.longKey,
-        action: 'long',
-        hold_ms: Number(btn.dataset.holdMs || 600),
-      });
-    });
-  }
-
-  for (const btn of $$('.flat-btn[data-dial]')) {
-    btn.addEventListener('click', () => {
-      apiPost('/api/dial', { target: btn.dataset.dial, delta: Number(btn.dataset.delta) });
-    });
   }
 
   $('#btn-top-mode')?.addEventListener('click', async () => {
@@ -188,18 +157,8 @@ export function bindInput(state, el) {
     const modes = ['still', 'movie', 'sq'];
     showToast(el.toastRegion, `模式: ${names[state.shootMode]}`);
     await apiPost('/api/sim', { shoot_mode: modes[state.shootMode] });
-  });
+  }, { signal });
 
-  $('#btn-swipe-drawer')?.addEventListener('click', () => {
-    apiPost('/api/touch', { action: 'swipe', x: 12, y: 240, x2: 110, y2: 240, steps: 10 });
-  });
-
-  $('#btn-shot')?.addEventListener('click', async () => {
-    const res = await apiPost('/api/screenshot');
-    showToast(el.toastRegion, res.ok ? `已保存 ${res.composed || 'output/'}` : '截图失败');
-  });
-
-  // 8. Unified Keyboard Shortcuts (via KeyTransport reference counting)
   const activeSpace = new Set();
   controller.register({ reset: () => activeSpace.clear() });
 
@@ -234,7 +193,7 @@ export function bindInput(state, el) {
         transport.acquire(code, `kbd:${e.key.toLowerCase()}`, $(`[data-hold-key="${code}"]`));
       }
     }
-  });
+  }, { signal });
 
   window.addEventListener('keyup', (e) => {
     if (e.key === ' ') {
@@ -244,5 +203,76 @@ export function bindInput(state, el) {
     }
     const code = KEYBOARD_HOLD_MAP[e.key];
     if (code) transport.release(code, `kbd:${e.key.toLowerCase()}`);
+  }, { signal });
+
+  return controller;
+}
+
+export function bindInput(state, el, transport = createKeyTransport()) {
+  const fallbackController = bindFallbackBodyInput(state, el, transport);
+
+  // Persistent 640x480 Touchscreen Panel
+  const touchPanel = new TouchPanel({
+    el: el.touchSurface,
+    hudEl: el.touchHud,
+    sendTouch: (action, pt) => apiPost('/api/touch', { action, x: pt.x, y: pt.y }),
   });
+  fallbackController.register(touchPanel);
+
+  // Bottom quick-action strip buttons (delegated for dynamic extra dials too)
+  el.stripWrap?.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    const btn = e.target.closest('.flat-btn');
+    if (btn) flashActive(btn);
+  });
+
+  el.stripWrap?.addEventListener('click', (e) => {
+    const keyBtn = e.target.closest('[data-key]');
+    if (keyBtn) {
+      apiPost('/api/key', { code: keyBtn.dataset.key, action: 'click' });
+      return;
+    }
+
+    const longBtn = e.target.closest('[data-long-key]');
+    if (longBtn) {
+      apiPost('/api/key', {
+        code: longBtn.dataset.longKey,
+        action: 'long',
+        hold_ms: Number(longBtn.dataset.holdMs || 600),
+      });
+      return;
+    }
+
+    const dialBtn = e.target.closest('.flat-btn[data-dial]');
+    if (dialBtn) {
+      apiPost('/api/dial', { target: dialBtn.dataset.dial, delta: Number(dialBtn.dataset.delta) });
+    }
+  });
+
+  $('#btn-swipe-drawer')?.addEventListener('click', () => {
+    apiPost('/api/touch', { action: 'swipe', x: 12, y: 240, x2: 110, y2: 240, steps: 10 });
+  });
+
+  $('#btn-shot')?.addEventListener('click', async () => {
+    const res = await apiPost('/api/screenshot');
+    showToast(el.toastRegion, res.ok ? `已保存 ${res.composed || 'output/'}` : '截图失败');
+  });
+
+  $('#btn-sd-insert')?.addEventListener('click', async () => {
+    const res = await apiPost('/api/sd', { action: 'insert' });
+    showToast(el.toastRegion, res.ok ? 'SD 卡已插入' : `SD 操作失败: ${res.error || '未知错误'}`);
+  });
+
+  $('#btn-sd-eject')?.addEventListener('click', async () => {
+    const res = await apiPost('/api/sd', { action: 'eject' });
+    showToast(el.toastRegion, res.ok ? 'SD 卡已弹出' : `SD 操作失败: ${res.error || '未知错误'}`);
+  });
+
+  $('#btn-cmos-apply')?.addEventListener('click', async () => {
+    const path = $('#input-cmos-image')?.value?.trim() || '';
+    const res = await apiPost('/api/cmos', { path });
+    showToast(el.toastRegion, res.ok ? 'CMOS 图像已更新' : `CMOS 设置失败: ${res.error || '路径无效'}`);
+  });
+
+  return { transport, touchPanel };
 }

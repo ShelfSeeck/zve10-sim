@@ -681,10 +681,349 @@ export class HardwareInputController {
     await Promise.all([...resets, this._transport.releaseAll()]);
   }
 
-  attachWindowGuards(win, doc) {
-    win.addEventListener('blur', () => this.resetAll());
+  attachWindowGuards(win, doc, signal = null) {
+    const opts = signal ? { signal } : undefined;
+    win.addEventListener('blur', () => this.resetAll(), opts);
     doc.addEventListener('visibilitychange', () => {
       if (doc.hidden) this.resetAll();
-    });
+    }, opts);
+  }
+}
+
+function normalizePositions(positions) {
+  return (Array.isArray(positions) ? positions : []).map((pos, idx) => {
+    if (typeof pos === 'string' || typeof pos === 'number') {
+      return { id: String(pos), label: String(pos), value: pos, index: idx };
+    }
+    const id = pos?.id ?? pos?.value ?? pos?.label ?? String(idx);
+    return {
+      ...pos,
+      id: String(id),
+      label: String(pos?.label ?? id),
+      value: pos?.value !== undefined ? pos.value : id,
+      index: idx,
+    };
+  });
+}
+
+export class ModeDial {
+  constructor({
+    el = null,
+    positions = [],
+    value = null,
+    stepPx = 22,
+    dragThresholdPx = 5,
+    wrap = true,
+    onChange = () => {},
+    signal = null,
+  }) {
+    this._el = el;
+    this._positions = normalizePositions(positions);
+    this._stepPx = stepPx;
+    this._dragThresholdPx = dragThresholdPx;
+    this._wrap = wrap;
+    this._onChange = onChange;
+    this._signal = signal;
+
+    this._index = 0;
+    if (value !== null && value !== undefined && this._positions.length) {
+      const found = this._findIndex(value);
+      if (found >= 0) this._index = found;
+    }
+
+    this._ptrId = null;
+    this._active = false;
+    this._startX = 0;
+    this._lastX = 0;
+    this._accum = 0;
+    this._didDrag = false;
+    this._tapDelta = 1;
+
+    if (el) {
+      this._syncElement();
+      this._bind();
+    }
+  }
+
+  _findIndex(val) {
+    if (typeof val === 'number' && Number.isInteger(val) && val >= 0 && val < this._positions.length) {
+      const byVal = this._positions.findIndex((p) => p.value === val || p.id === String(val));
+      return byVal >= 0 ? byVal : val;
+    }
+    const s = String(val);
+    return this._positions.findIndex((p) => p.id === s || String(p.value) === s);
+  }
+
+  currentIndex() {
+    return this._index;
+  }
+
+  currentPosition() {
+    return this._positions[this._index] || null;
+  }
+
+  setIndex(idx, emit = false) {
+    const len = this._positions.length;
+    if (!len) return false;
+    const next = this._wrap
+      ? ((idx % len) + len) % len
+      : Math.max(0, Math.min(len - 1, idx));
+    if (next === this._index) return false;
+    this._index = next;
+    this._syncElement();
+    if (emit) this._onChange(this._positions[this._index], this._index);
+    return true;
+  }
+
+  setValue(val, emit = false) {
+    const idx = this._findIndex(val);
+    if (idx < 0) return false;
+    return this.setIndex(idx, emit);
+  }
+
+  step(delta) {
+    if (!delta || !this._positions.length) return false;
+    const dir = delta > 0 ? 1 : -1;
+    return this.setIndex(this._index + dir, true);
+  }
+
+  begin(x, tapDelta = 1) {
+    this._active = true;
+    this._startX = x;
+    this._lastX = x;
+    this._accum = 0;
+    this._didDrag = false;
+    this._tapDelta = tapDelta;
+  }
+
+  move(x) {
+    if (!this._active) return 0;
+    const dx = x - this._lastX;
+    this._lastX = x;
+    if (Math.abs(x - this._startX) >= this._dragThresholdPx) {
+      this._didDrag = true;
+    }
+    this._accum += dx;
+    let steps = 0;
+    while (this._accum >= this._stepPx) {
+      this._accum -= this._stepPx;
+      if (this.step(1)) steps += 1;
+    }
+    while (this._accum <= -this._stepPx) {
+      this._accum += this._stepPx;
+      if (this.step(-1)) steps -= 1;
+    }
+    return steps;
+  }
+
+  end(emitClick = false) {
+    const dragged = this._didDrag;
+    const tapDelta = this._tapDelta;
+    this._active = false;
+    this._accum = 0;
+    this._didDrag = false;
+    if (emitClick && !dragged) {
+      this.step(tapDelta);
+    }
+    return dragged;
+  }
+
+  handleKeyDown(e) {
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault?.();
+      return this.step(-1);
+    }
+    if (e.key === 'ArrowRight') {
+      e.preventDefault?.();
+      return this.step(1);
+    }
+    return false;
+  }
+
+  _syncElement() {
+    if (!this._el) return;
+    const pos = this.currentPosition();
+    if (!pos) return;
+    if (this._el.dataset) {
+      this._el.dataset.value = pos.id;
+      this._el.dataset.index = String(this._index);
+    }
+    this._el.setAttribute?.('aria-valuetext', pos.label);
+    const labelEl = this._el.querySelector?.('.mode-dial-value');
+    if (labelEl) labelEl.textContent = pos.label;
+  }
+
+  _bind() {
+    const opts = this._signal ? { signal: this._signal } : undefined;
+    const wheelOpts = this._signal ? { passive: false, signal: this._signal } : { passive: false };
+
+    this._el.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
+      if (this._ptrId !== null) return;
+      e.preventDefault();
+      try { this._el.setPointerCapture(e.pointerId); } catch {}
+      this._ptrId = e.pointerId;
+      this._el.classList?.add('is-active');
+      const r = this._el.getBoundingClientRect?.();
+      const tapDelta = r && r.width ? (e.clientX < r.left + r.width / 2 ? -1 : 1) : 1;
+      this.begin(e.clientX, tapDelta);
+    }, opts);
+
+    this._el.addEventListener('pointermove', (e) => {
+      if (e.pointerId !== this._ptrId || !this._active) return;
+      this.move(e.clientX);
+    }, opts);
+
+    const onEnd = (e) => {
+      if (e.pointerId !== this._ptrId) return;
+      this._ptrId = null;
+      this._el.classList?.remove('is-active');
+      this.end(e.type === 'pointerup');
+    };
+    this._el.addEventListener('pointerup', onEnd, opts);
+    this._el.addEventListener('pointercancel', onEnd, opts);
+
+    this._el.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      this.step(e.deltaY > 0 ? 1 : -1);
+    }, wheelOpts);
+
+    this._el.addEventListener('keydown', (e) => this.handleKeyDown(e), opts);
+  }
+
+  reset() {
+    this._ptrId = null;
+    this._el?.classList?.remove('is-active');
+    this.end(false);
+  }
+}
+
+export class MultiPositionSwitch {
+  constructor({
+    el = null,
+    positions = [],
+    value = null,
+    onChange = () => {},
+    signal = null,
+  }) {
+    this._el = el;
+    this._positions = normalizePositions(positions);
+    this._onChange = onChange;
+    this._signal = signal;
+    this._index = 0;
+
+    if (value !== null && value !== undefined && this._positions.length) {
+      const idx = this._findIndex(value);
+      if (idx >= 0) this._index = idx;
+    }
+
+    if (el) {
+      this._syncElement();
+      this._bind();
+    }
+  }
+
+  _findIndex(val) {
+    if (typeof val === 'number' && Number.isInteger(val) && val >= 0 && val < this._positions.length) {
+      const byVal = this._positions.findIndex((p) => p.value === val || p.id === String(val));
+      return byVal >= 0 ? byVal : val;
+    }
+    const s = String(val);
+    return this._positions.findIndex((p) => p.id === s || String(p.value) === s);
+  }
+
+  currentIndex() {
+    return this._index;
+  }
+
+  currentPosition() {
+    return this._positions[this._index] || null;
+  }
+
+  setIndex(idx, emit = false) {
+    const len = this._positions.length;
+    if (!len) return false;
+    const next = Math.max(0, Math.min(len - 1, idx));
+    if (next === this._index) return false;
+    this._index = next;
+    this._syncElement();
+    if (emit) this._onChange(this._positions[this._index], this._index);
+    return true;
+  }
+
+  setValue(val, emit = false) {
+    const idx = this._findIndex(val);
+    if (idx < 0) return false;
+    return this.setIndex(idx, emit);
+  }
+
+  selectPosition(idxOrId) {
+    if (typeof idxOrId === 'number') {
+      return this.setIndex(idxOrId, true);
+    }
+    const idx = this._findIndex(idxOrId);
+    if (idx < 0) return false;
+    return this.setIndex(idx, true);
+  }
+
+  cycle(delta = 1) {
+    const len = this._positions.length;
+    if (len <= 1) return false;
+    const next = ((this._index + delta) % len + len) % len;
+    return this.setIndex(next, true);
+  }
+
+  handleKeyDown(e) {
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault?.();
+      return this.setIndex(this._index - 1, true);
+    }
+    if (e.key === 'ArrowRight') {
+      e.preventDefault?.();
+      return this.setIndex(this._index + 1, true);
+    }
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault?.();
+      return this.cycle(1);
+    }
+    return false;
+  }
+
+  _syncElement() {
+    if (!this._el) return;
+    const pos = this.currentPosition();
+    if (!pos) return;
+    if (this._el.dataset) {
+      this._el.dataset.value = pos.id;
+      this._el.dataset.index = String(this._index);
+    }
+    this._el.setAttribute?.('aria-valuetext', pos.label);
+    const items = this._el.querySelectorAll?.('[data-switch-index]');
+    if (items && items.length) {
+      for (const item of items) {
+        const isSel = Number(item.dataset.switchIndex) === this._index;
+        item.setAttribute('aria-pressed', isSel ? 'true' : 'false');
+        item.classList?.toggle('is-active', isSel);
+      }
+    }
+    const labelEl = this._el.querySelector?.('.multi-switch-value');
+    if (labelEl) labelEl.textContent = pos.label;
+  }
+
+  _bind() {
+    const opts = this._signal ? { signal: this._signal } : undefined;
+    this._el.addEventListener('click', (e) => {
+      const seg = e.target?.closest?.('[data-switch-index]');
+      if (seg) {
+        this.selectPosition(Number(seg.dataset.switchIndex));
+      } else {
+        this.cycle(1);
+      }
+    }, opts);
+    this._el.addEventListener('keydown', (e) => this.handleKeyDown(e), opts);
+  }
+
+  reset() {
+    this._el?.classList?.remove('is-active');
   }
 }

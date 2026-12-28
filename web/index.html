@@ -9,9 +9,9 @@
   <script type="module" src="/app.js"></script>
 </head>
 <body>
-  <main id="main-console" class="camera-console" aria-label="Sony ZV-E10 实机控制台">
-    <!-- Top Plate Real Photo -->
-    <section class="camera-stage top-stage" aria-label="机顶实体按键区">
+  <main id="main-console" class="camera-console" aria-label="Sony 多机型实机控制台">
+    <!-- Top Plate Real Photo / Dynamic SVG -->
+    <section class="camera-stage top-stage" id="top-stage" aria-label="机顶实体按键区">
       <img
         src="/assets/zve10-top.png"
         width="1024"
@@ -49,8 +49,14 @@
         <div id="touch-surface" class="touch-surface" role="application" aria-label="触摸屏" tabindex="0"></div>
         <div class="touch-hud" id="touch-hud" hidden aria-hidden="true">0, 0</div>
         <div class="lcd-overlay" id="lcd-overlay" hidden>
-          <span class="spinner" aria-hidden="true"></span>
+          <span class="spinner" id="lcd-overlay-spinner" aria-hidden="true"></span>
           <span id="lcd-overlay-text">启动中…</span>
+          <div class="lcd-overlay-detail" id="lcd-overlay-detail" hidden></div>
+          <div class="lcd-overlay-actions" id="lcd-overlay-actions" hidden>
+            <button type="button" class="flat-btn" id="btn-overlay-doctor" hidden>资源</button>
+            <button type="button" class="flat-btn" id="btn-overlay-reboot" hidden>重启</button>
+            <button type="button" class="flat-btn" id="btn-overlay-logs" hidden>日志</button>
+          </div>
         </div>
       </div>
 
@@ -70,6 +76,10 @@
 
     <!-- Minimal Flat Borderless Control Strip -->
     <div class="strip-wrap">
+      <div class="flat-row" id="model-row" role="tablist" aria-label="可用相机机型">
+        <button type="button" class="flat-btn" data-model="zve10" aria-pressed="true"><span class="readiness-dot is-ready" aria-hidden="true"></span>ZV-E10</button>
+      </div>
+
       <div class="flat-row">
         <button type="button" class="flat-btn" id="btn-swipe-drawer">左缘滑入</button>
         <button type="button" class="flat-btn" data-long-key="0x15010100" data-hold-ms="650">长按Fn</button>
@@ -79,12 +89,21 @@
         <button type="button" class="flat-btn" data-dial="wheel" data-delta="1">拨轮+</button>
         <button type="button" class="flat-btn" data-dial="top" data-delta="-1">顶盘-</button>
         <button type="button" class="flat-btn" data-dial="top" data-delta="1">顶盘+</button>
+        <span id="extra-dials-group" class="inline-group" hidden></span>
         <button type="button" class="flat-btn" id="btn-flip" aria-pressed="false">180°</button>
         <button type="button" class="flat-btn flat-rec" id="btn-rec-sim" aria-pressed="false">REC</button>
         <button type="button" class="flat-btn" data-exp="1" aria-pressed="true">P</button>
         <button type="button" class="flat-btn" data-exp="2" aria-pressed="false">A</button>
         <button type="button" class="flat-btn" data-exp="3" aria-pressed="false">S</button>
         <button type="button" class="flat-btn" data-exp="4" aria-pressed="false">M</button>
+        <span class="inline-group" data-cap="sd_hotplug" hidden>
+          <button type="button" class="flat-btn" id="btn-sd-insert">插卡</button>
+          <button type="button" class="flat-btn" id="btn-sd-eject">退卡</button>
+        </span>
+        <span class="inline-group" data-cap="custom_cmos" hidden>
+          <input type="text" id="input-cmos-image" class="flat-input flat-input-sm" placeholder="CMOS 图像路径" autocomplete="off">
+          <button type="button" class="flat-btn" id="btn-cmos-apply">CMOS</button>
+        </span>
         <button type="button" class="flat-btn" id="btn-shot">截图</button>
       </div>
 
@@ -109,6 +128,7 @@
         <button type="button" class="flat-btn" id="btn-factory-reset">出厂复位</button>
         <span class="gap" aria-hidden="true"></span>
         <button type="button" class="flat-btn" id="btn-toggle-logs" aria-pressed="false">日志</button>
+        <button type="button" class="flat-btn" id="btn-toggle-doctor" aria-pressed="false">资源</button>
         <span class="metric-text" id="hdr-metric" aria-live="polite">连接中…</span>
       </div>
 
@@ -128,6 +148,15 @@
           <pre class="log-box" id="plugin-log-box"></pre>
           <pre class="log-box" id="harness-log-box"></pre>
         </div>
+      </div>
+
+      <!-- Collapsible Borderless Resource Doctor Drawer -->
+      <div class="logs-drawer" id="doctor-drawer" hidden aria-label="资源状态">
+        <div class="flat-row">
+          <span id="doctor-summary" class="metric-text">加载资源状态…</span>
+          <button type="button" class="flat-btn" id="btn-refresh-doctor">刷新</button>
+        </div>
+        <pre class="log-box" id="doctor-box"></pre>
       </div>
     </div>
   </main>

@@ -2,12 +2,26 @@ import assert from 'node:assert/strict';
 import {
   HardwareInputController,
   KeyTransport,
+  ModeDial,
   MomentarySwitch,
+  MultiPositionSwitch,
   RockerSwitch,
   RotaryDial,
   SlideToggle,
   TouchPanel,
 } from '../web/js/hardware_controls.js';
+import {
+  CAMERA_SILHOUETTES,
+  renderCameraSvgs,
+} from '../web/js/camera_svg.js';
+import {
+  BodyRenderer,
+  normalizeTargetSchema,
+} from '../web/js/body_renderer.js';
+import {
+  renderDoctor,
+  renderModelRow,
+} from '../web/js/monitor.js';
 
 // 1. KeyTransport: multi-source refcounting + 25ms min hold + strict press->release order
 {
@@ -222,6 +236,280 @@ import {
   assert.ok(log.includes('down:80,120'));
   assert.ok(log.includes('up:160,240'));
   assert.ok(log.includes('release:0x15010040'));
+}
+
+// 8. ModeDial: discrete multi-position dial (wheel/step, drag vs click, ArrowLeft/ArrowRight)
+{
+  const changes = [];
+  const dial = new ModeDial({
+    positions: [
+      { id: 'AUTO', label: 'AUTO', value: 1 },
+      { id: 'P', label: 'P', value: 3 },
+      { id: 'A', label: 'A', value: 5 },
+      { id: 'S', label: 'S', value: 4 },
+      { id: 'M', label: 'M', value: 6 },
+    ],
+    value: 'P',
+    stepPx: 20,
+    dragThresholdPx: 5,
+    onChange: (pos, idx) => changes.push(`${pos.id}:${idx}`),
+  });
+
+  assert.equal(dial.currentPosition().id, 'P');
+  assert.equal(dial.currentIndex(), 1);
+
+  // Keyboard ArrowLeft / ArrowRight + wrap
+  dial.handleKeyDown({ key: 'ArrowLeft' });
+  dial.handleKeyDown({ key: 'ArrowLeft' }); // wraps to M (index 4)
+  dial.handleKeyDown({ key: 'ArrowRight' }); // wraps back to AUTO (index 0)
+
+  // Click without drag
+  dial.begin(100, 1);
+  dial.move(102);
+  assert.equal(dial.end(true), false);
+
+  // Drag across 2 steps
+  dial.begin(100, -1);
+  dial.move(122);
+  dial.move(144);
+  assert.equal(dial.end(true), true);
+
+  assert.deepEqual(changes, ['AUTO:0', 'M:4', 'AUTO:0', 'P:1', 'A:2', 'S:3']);
+}
+
+// 9. MultiPositionSwitch: 2/3-way toggle (cycle, selectPosition, ArrowLeft/ArrowRight)
+{
+  const changes = [];
+  const sw = new MultiPositionSwitch({
+    positions: [
+      { id: 'still', label: '照片', value: 1 },
+      { id: 'movie', label: '视频', value: 2 },
+      { id: 'sq', label: 'S&Q', value: 3 },
+    ],
+    value: 'still',
+    onChange: (pos, idx) => changes.push(`${pos.id}:${idx}`),
+  });
+
+  assert.equal(sw.currentPosition().id, 'still');
+  sw.cycle(1);
+  sw.cycle(1);
+  sw.cycle(1); // wraps back to still
+  sw.selectPosition('sq');
+  sw.handleKeyDown({ key: 'ArrowLeft' }); // movie
+  sw.handleKeyDown({ key: 'ArrowLeft' }); // still
+  sw.handleKeyDown({ key: 'ArrowLeft' }); // clamped at 0 -> no change
+
+  assert.deepEqual(changes, ['movie:1', 'sq:2', 'still:0', 'sq:2', 'movie:1', 'still:0']);
+}
+
+// 10. camera_svg.js: all 4 silhouettes render valid 1024x584 / 1024x543 SVGs with aligned controls
+{
+  assert.deepEqual(CAMERA_SILHOUETTES, [
+    'zv-compact',
+    'a7c-rangefinder',
+    'a7-evf-body',
+    'fx-cinema-cage',
+  ]);
+
+  for (const silhouette of CAMERA_SILHOUETTES) {
+    const { topSvg, rearSvg } = renderCameraSvgs({
+      silhouette,
+      badge: `SONY-${silhouette}`,
+      lcd: { left: 18, top: 20, width: 48, height: 68 },
+      top_controls: [
+        { id: 'mode', type: 'mode_dial', label: 'S&Q', rect: { left: 25, top: 35, width: 12, height: 20 } },
+        { id: 'shutter', type: 'shutter', label: 'SHUTTER', rect: { left: 76, top: 36, width: 7, height: 12 } },
+      ],
+      rear_controls: [
+        { id: 'menu', type: 'momentary', label: 'MENU', rect: { left: 72, top: 18, width: 6, height: 11 } },
+      ],
+    });
+
+    assert.ok(topSvg.includes('viewBox="0 0 1024 584"'), `${silhouette} top viewBox`);
+    assert.ok(rearSvg.includes('viewBox="0 0 1024 543"'), `${silhouette} rear viewBox`);
+    assert.ok(topSvg.includes(`data-silhouette="${silhouette}"`));
+    assert.ok(rearSvg.includes(`data-silhouette="${silhouette}"`));
+    assert.ok(topSvg.includes('S&amp;Q'), 'XML-escaped label in top SVG');
+    assert.ok(rearSvg.includes('MENU'), 'Control label in rear SVG');
+    assert.ok(topSvg.includes('#1b1e23'), 'Dark-anodized palette');
+  }
+}
+
+// 11. body_renderer.js: schema normalization + AbortController cleanup on model switch
+{
+  const norm = normalizeTargetSchema({
+    id: 'a7m4',
+    name: 'Sony A7 IV',
+    soc: 'CXD90057',
+    capabilities: { mode_dial: true, sd_hotplug: true, extra_dials: ['front', 'rear'] },
+    body: {
+      silhouette: 'a7-evf-body',
+      lcd: { x: 18, y: 22, w: 48, h: 66 },
+      controls: [
+        { id: 'menu', stage: 'rear', type: 'momentary', code: '0x10', shortcut: 'm', x: 70, y: 20, w: 6, h: 10 },
+        { id: 'mode', stage: 'top', type: 'mode_dial', positions: ['AUTO', 'P', 'M'], x: 30, y: 40, w: 12, h: 20 },
+      ],
+    },
+  });
+
+  assert.equal(norm.id, 'a7m4');
+  assert.equal(norm.body.silhouette, 'a7-evf-body');
+  assert.equal(norm.body.lcd.left, '18%');
+  assert.equal(norm.body.top_controls.length, 1);
+  assert.equal(norm.body.rear_controls.length, 1);
+  assert.equal(norm.capabilities.mode_dial, true);
+  assert.equal(norm.capabilities.sd_hotplug, true);
+
+  // Mock DOM EventTargets to verify AbortController tears down listeners on switch
+  function makeMockNode(tagName = 'DIV') {
+    const target = new EventTarget();
+    target.tagName = tagName;
+    target.style = {};
+    target.dataset = {};
+    target.children = [];
+    target.classList = {
+      _set: new Set(),
+      add(c) { this._set.add(c); },
+      remove(c) { this._set.delete(c); },
+      contains(c) { return this._set.has(c); },
+      toggle(c, f) { if (f) this._set.add(c); else this._set.delete(c); },
+    };
+    target.setAttribute = () => {};
+    target.querySelectorAll = () => [];
+    target.querySelector = () => null;
+    target.appendChild = (ch) => { target.children.push(ch); return ch; };
+    target.insertBefore = (ch) => { target.children.unshift(ch); return ch; };
+    target.remove = () => {};
+    return target;
+  }
+
+  const win = new EventTarget();
+  const doc = new EventTarget();
+  doc.createElement = (tag) => makeMockNode(tag.toUpperCase());
+  doc.querySelectorAll = () => [];
+  doc.querySelector = () => null;
+
+  const events = [];
+  const kt = new KeyTransport({
+    sendPress: async (c) => events.push(`press:${c}`),
+    sendRelease: async (c) => events.push(`release:${c}`),
+    minHoldMs: 0,
+  });
+
+  const renderer = new BodyRenderer({
+    topStage: makeMockNode('SECTION'),
+    rearStage: makeMockNode('SECTION'),
+    lcdViewport: makeMockNode('DIV'),
+    doc,
+    win,
+    transport: kt,
+  });
+
+  // Mount model 1 with shortcut 'm' -> code '0xA1'
+  renderer.render({
+    id: 'm1',
+    body: {
+      top_controls: [],
+      rear_controls: [{ id: 'menu', type: 'momentary', code: '0xA1', shortcut: 'm', rect: { left: 70, top: 20, width: 6, height: 10 } }],
+    },
+  });
+
+  // Switch to model 2 with shortcut 'm' -> code '0xB2'
+  renderer.render({
+    id: 'm2',
+    body: {
+      top_controls: [],
+      rear_controls: [{ id: 'menu', type: 'momentary', code: '0xB2', shortcut: 'm', rect: { left: 70, top: 20, width: 6, height: 10 } }],
+    },
+  });
+
+  // Dispatching 'm' on win must ONLY trigger model 2's code (0xB2), never leaked 0xA1!
+  const kd = new Event('keydown');
+  kd.key = 'm';
+  win.dispatchEvent(kd);
+  const ku = new Event('keyup');
+  ku.key = 'm';
+  win.dispatchEvent(ku);
+
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(events, ['press:0xB2', 'release:0xB2']);
+  renderer.dispose();
+}
+
+// 12. monitor.js: flat-btn model row & plain-text doctor log rendering
+{
+  const prevDoc = globalThis.document;
+  function makeDomNode(tagName) {
+    const attrs = new Map();
+    const node = {
+      tagName,
+      className: '',
+      dataset: {},
+      children: [],
+      textContent: '',
+      setAttribute(k, v) { attrs.set(k, String(v)); },
+      getAttribute(k) { return attrs.get(k); },
+      appendChild(ch) { this.children.push(ch); return ch; },
+      replaceChildren() { this.children = []; },
+    };
+    return node;
+  }
+  globalThis.document = {
+    createElement: (tag) => makeDomNode(tag.toUpperCase()),
+    createTextNode: (text) => ({ nodeType: 3, textContent: String(text) }),
+  };
+
+  try {
+    const modelRow = makeDomNode('DIV');
+    renderModelRow(
+      { currentModel: 'a7m4' },
+      { modelRow },
+      [
+        { id: 'zve10', name: 'ZV-E10', soc: 'CXD90045', preflight_ok: true },
+        { id: 'a7m4', name: 'A7 IV', soc: 'CXD90057', preflight_ok: false },
+      ],
+    );
+    assert.equal(modelRow.children.length, 2);
+    assert.equal(modelRow.children[0].className, 'flat-btn');
+    assert.equal(modelRow.children[0].getAttribute('aria-pressed'), 'false');
+    assert.equal(modelRow.children[1].className, 'flat-btn');
+    assert.equal(modelRow.children[1].getAttribute('aria-pressed'), 'true');
+    assert.equal(modelRow.children[1].children[0].className, 'readiness-dot is-missing');
+  } finally {
+    globalThis.document = prevDoc;
+  }
+
+  const doctorSummary = { textContent: '' };
+  const doctorBox = { textContent: '' };
+  renderDoctor(
+    { doctorSummary, doctorBox },
+    {
+      external_dir: '/ext/sony',
+      config_path: '/cfg/resources.json',
+      targets: [
+        {
+          id: 'zve10',
+          soc: 'CXD90045',
+          preflight_ok: true,
+          repo_resources: [{ id: 'kernel', path: 'targets/zve10/zImage', exists: true }],
+          external_resources: [{ id: 'nand', path: '/ext/sony/zve10.bin', exists: true }],
+        },
+        {
+          id: 'a7m4',
+          soc: 'CXD90057',
+          preflight_ok: false,
+          repo_resources: [],
+          external_resources: [{ id: 'fw', path: 'unconfigured', exists: false }],
+        },
+      ],
+    },
+  );
+  assert.equal(doctorSummary.textContent, '资源: 1/2 就绪');
+  assert.ok(doctorBox.textContent.includes('external_dir: /ext/sony'));
+  assert.ok(doctorBox.textContent.includes('[READY] zve10 (CXD90045)'));
+  assert.ok(doctorBox.textContent.includes('[repo] kernel: targets/zve10/zImage (OK)'));
+  assert.ok(doctorBox.textContent.includes('[MISSING] a7m4 (CXD90057)'));
+  assert.ok(doctorBox.textContent.includes('setup: python3 sim.py resources --target a7m4'));
 }
 
 console.log('TEST_WEB_INPUT_PASS');
