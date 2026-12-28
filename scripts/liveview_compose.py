@@ -7,6 +7,7 @@ import io
 from pathlib import Path
 import struct
 import threading
+from typing import Any
 from PIL import Image
 
 try:
@@ -247,6 +248,27 @@ def decode_raw_rgba(
     return Image.frombytes("RGBA", (width, height), rgba)
 
 
+def get_processed_backdrop_rgb24(
+    scene: str,
+    width: int = 640,
+    height: int = 480,
+    bg_rgb24: bytes | None = None,
+    camera_stack: Any = None,
+    source_key: str | None = None,
+) -> bytes:
+    """Resolve backdrop or custom CMOS RGB24 and run through VirtualCameraStack unless raw_black."""
+    expected_rgb = width * height * 3
+    if bg_rgb24 is not None and len(bg_rgb24) >= expected_rgb:
+        base_rgb = bg_rgb24[:expected_rgb]
+        skey = source_key or f"custom:{width}x{height}"
+    else:
+        base_rgb = get_backdrop_rgb24(scene, width=width, height=height)
+        skey = source_key or f"scene:{scene}"
+    if camera_stack is not None and scene != "raw_black":
+        return camera_stack.process_liveview(base_rgb, width=width, height=height, source_key=skey)
+    return base_rgb
+
+
 def compose_raw_to_rgb24(
     raw_bytes: bytes,
     scene: str,
@@ -254,6 +276,8 @@ def compose_raw_to_rgb24(
     height: int = 480,
     pixel_format: str = "rgba4444",
     bg_rgb24: bytes | None = None,
+    camera_stack: Any = None,
+    source_key: str | None = None,
 ) -> bytes:
     fmt = pixel_format.lower()
     npixels = width * height
@@ -262,8 +286,13 @@ def compose_raw_to_rgb24(
     if fmt == "rgb24":
         return bytes(raw_bytes[:expected_rgb])
 
-    bg_rgb = bg_rgb24 if (bg_rgb24 is not None and len(bg_rgb24) >= expected_rgb) else get_backdrop_rgb24(
-        scene, width=width, height=height
+    bg_rgb = get_processed_backdrop_rgb24(
+        scene,
+        width=width,
+        height=height,
+        bg_rgb24=bg_rgb24,
+        camera_stack=camera_stack,
+        source_key=source_key,
     )
 
     if fmt in ("xrgb8888", "argb8888"):
@@ -301,12 +330,19 @@ def compose_raw_to_jpeg(
     height: int = 480,
     pixel_format: str = "rgba4444",
     bg_rgb24: bytes | None = None,
+    camera_stack: Any = None,
+    source_key: str | None = None,
 ) -> bytes:
     """Fast RGBA4444/XRGB8888/RGB24 composite + JPEG encode."""
     fmt = pixel_format.lower()
     if fmt == "rgba4444" and _comp_fn is not None and width == 640 and height == 480:
-        bg_rgb = bg_rgb24 if (bg_rgb24 is not None and len(bg_rgb24) >= 640 * 480 * 3) else get_backdrop_rgb24(
-            scene, width=640, height=480
+        bg_rgb = get_processed_backdrop_rgb24(
+            scene,
+            width=640,
+            height=480,
+            bg_rgb24=bg_rgb24,
+            camera_stack=camera_stack,
+            source_key=source_key,
         )
         bio = io.BytesIO()
         with _COMP_LOCK:
@@ -323,6 +359,8 @@ def compose_raw_to_jpeg(
         height=height,
         pixel_format=fmt,
         bg_rgb24=bg_rgb24,
+        camera_stack=camera_stack,
+        source_key=source_key,
     )
     return encode_jpeg_rgb24(comp_rgb, quality=quality, width=width, height=height)
 

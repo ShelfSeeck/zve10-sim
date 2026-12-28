@@ -10,6 +10,7 @@ from typing import Any, Callable
 
 from scripts import liveview_compose as lvc
 
+from .camera_stack import FLASH_PULSE_SECONDS, SHUTTER_BLACKOUT_SECONDS, VirtualCameraStack
 from .capture import FramePipeline
 from .config import (
     ASSET_MIME,
@@ -117,12 +118,16 @@ class SimFacade:
         self._qmp = QmpClient(self.adapter.qmp_sock)
         self._qemu = self._build_qemu_process(self.adapter)
         self._storage = self._build_storage_manager(self.adapter)
+        self._camera = VirtualCameraStack(
+            model_code=self.target.model_code,
+        )
         self._pipeline = FramePipeline(
             sources=self.adapter.create_frame_sources(self._qmp),
             width=self.adapter.display.width,
             height=self.adapter.display.height,
             pixel_format=self.adapter.display.pixel_format,
             ram_size=self.adapter.ram_size,
+            camera_stack=self._camera,
         )
         self._serial = SerialBus(
             exception_policy=self.adapter.exception_policy,
@@ -154,6 +159,9 @@ class SimFacade:
                 artifacts["qemu_bin"] = self.preflight_result.resolved["qemu_bin"]
             if "kernel_img" not in artifacts and self.preflight_result.resolved.get("kernel_img"):
                 artifacts["kernel_img"] = self.preflight_result.resolved["kernel_img"]
+            up_val = self.preflight_result.resolved.get("upstream_dir") or self.preflight_result.upstream_dir
+            if "upstream_dir" not in artifacts and up_val:
+                artifacts["upstream_dir"] = up_val
             return adapter.build_qemu_command(
                 artifacts,
                 qmp_sock=adapter.qmp_sock,
@@ -240,6 +248,8 @@ class SimFacade:
         self._serial.register_prefix("SIM_SHOOT_OPENED", self._on_shoot_opened)
         self._serial.register_prefix("SIM_LOG_STATUS ", self._on_log_status)
         self._serial.register_prefix("SIM_PLUGIN_LOG: ", self._on_plugin_log)
+        self._serial.register_prefix("SIM_CAM_STATE ", self._on_cam_state)
+        self._serial.register_prefix("SIM_CAM_EVENT ", self._on_cam_event)
         self._serial.set_fallback(self._on_serial_fallback)
 
     def _on_firmware_fault(self, gen: int, reason: str) -> None:
@@ -296,6 +306,7 @@ class SimFacade:
     def _on_harness_ready(self, line: str, gen: int) -> bool:
         del gen
         self.harness_log.append(line)
+        self._sync_camera_to_guest()
         return False
 
     def _on_shoot_opened(self, line: str, gen: int) -> bool:
@@ -323,6 +334,85 @@ class SimFacade:
             self.plugin_log_lines.append(line[16:])
         return False
 
+    @staticmethod
+    def _parse_kv_tokens(tokens: list[str]) -> dict[str, str]:
+        out: dict[str, str] = {}
+        for tok in tokens:
+            if "=" in tok:
+                k, v = tok.split("=", 1)
+                if k:
+                    out[k] = v
+        return out
+
+    def _on_cam_state(self, line: str, gen: int) -> bool:
+        del gen
+        kv = self._parse_kv_tokens(line.split()[1:])
+        try:
+            if self._camera.apply_guest_cam_state(kv):
+                self._pipeline.recompose(self.scene)
+        except ValueError:
+            pass
+        return False
+
+    def _on_cam_event(self, line: str, gen: int) -> bool:
+        del gen
+        parts = line.split()
+        if len(parts) < 2:
+            return False
+        event = parts[1].strip().lower()
+        kv = self._parse_kv_tokens(parts[2:])
+        if event == "af_lock":
+            patch: dict[str, Any] = {"af_locked": kv.get("locked", "1").strip().lower() not in ("0", "false")}
+            if "focus_dist_cm" in kv:
+                try:
+                    patch["focus_dist_cm"] = int(kv["focus_dist_cm"])
+                except ValueError:
+                    pass
+            try:
+                self._camera.update(patch)
+                self._pipeline.recompose(self.scene)
+            except ValueError:
+                pass
+        elif event == "zoom":
+            if "focal_x10" in kv:
+                try:
+                    self._camera.update({"focal_x10": int(kv["focal_x10"])})
+                    self._pipeline.recompose(self.scene)
+                except ValueError:
+                    pass
+        elif event == "flash":
+            if kv.get("fired", "1") != "0":
+                self._camera.trigger_flash("fire")
+                self._schedule_transient_recompose()
+        elif event == "capture":
+            # Run asynchronously so we never block the serial reader thread during DeviceRpc.put_file
+            threading.Thread(target=self._handle_guest_capture_event, args=(kv,), daemon=True).start()
+        return False
+
+    def _handle_guest_capture_event(self, kv: dict[str, str]) -> None:
+        patch: dict[str, Any] = {}
+        for k in ("focal_x10", "aperture_x10", "shutter_num", "shutter_den", "iso"):
+            if k in kv:
+                try:
+                    patch[k] = int(kv[k])
+                except ValueError:
+                    pass
+        if patch:
+            try:
+                self._camera.update(patch)
+            except ValueError:
+                pass
+        force_flash: bool | None = None
+        if "flash_fired" in kv:
+            force_flash = kv["flash_fired"] != "0"
+        try:
+            res = self.capture_still(force_flash=force_flash)
+            self.harness_log.append(
+                f"[sim] guest shutter capture -> {res.get('file')} (flash={res.get('flash_fired')})"
+            )
+        except Exception as exc:
+            self.harness_log.append(f"[sim] guest shutter capture warn: {exc}")
+
     def _on_serial_fallback(self, line: str, gen: int) -> bool:
         fault_reason = self.adapter.check_fault_line(line)
         if fault_reason and gen == self._gen:
@@ -346,8 +436,15 @@ class SimFacade:
                 return
             self._launch_qemu(cpio)
 
+    def _sync_camera_to_guest(self) -> None:
+        if self.powered and not self.faulted and self._serial.is_connected():
+            cmd = self._camera.build_cam_set_cmd()
+            if cmd:
+                self._serial.send_cmd(cmd)
+
     def _on_serial_connect(self, sock_path: Path) -> None:
         self.harness_log.append(f"[sim] serial connected: {sock_path}")
+        self._sync_camera_to_guest()
 
     def _on_serial_error(self, msg: str) -> None:
         self.harness_log.append(f"[sim] {msg}")
@@ -455,6 +552,9 @@ class SimFacade:
                 artifacts["qemu_bin"] = pf.resolved["qemu_bin"]
             if "kernel_img" not in artifacts and pf.resolved.get("kernel_img"):
                 artifacts["kernel_img"] = pf.resolved["kernel_img"]
+            up_val = pf.resolved.get("upstream_dir") or pf.upstream_dir
+            if "upstream_dir" not in artifacts and up_val:
+                artifacts["upstream_dir"] = up_val
             self._boot_artifacts = artifacts
 
             cmd = self.adapter.build_qemu_command(
@@ -670,6 +770,9 @@ class SimFacade:
             self._qmp = QmpClient(new_adapter.qmp_sock)
             self._qemu = self._build_qemu_process(new_adapter)
             self._storage = self._build_storage_manager(new_adapter)
+            self._camera.set_target_context(
+                model_code=new_target.model_code,
+            )
             self._pipeline.set_sources(
                 sources=new_adapter.create_frame_sources(self._qmp),
                 width=new_adapter.display.width,
@@ -937,6 +1040,93 @@ class SimFacade:
     def update_sim(self, body: dict[str, Any]) -> dict[str, Any]:
         return self._input.update_sim(body)
 
+    def _schedule_transient_recompose(self) -> None:
+        self._pipeline.recompose(self.scene)
+        delay = max(FLASH_PULSE_SECONDS, SHUTTER_BLACKOUT_SECONDS) + 0.05
+
+        def _recover() -> None:
+            if self._stop_all:
+                return
+            self._pipeline.recompose(self.scene)
+            # Emit a rapid second frame (~80ms later) so Chromium's MJPEG parser
+            # immediately commits and paints the recovered frame instead of holding blackout.
+            follow = threading.Timer(0.08, self._recover_followup)
+            follow.daemon = True
+            follow.start()
+
+        timer = threading.Timer(delay, _recover)
+        timer.daemon = True
+        timer.start()
+
+    def _recover_followup(self) -> None:
+        if not self._stop_all:
+            self._pipeline.recompose(self.scene)
+
+    def get_camera(self) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "camera": self._camera.get_state(),
+            "presets": self._camera.get_presets(),
+        }
+
+    def update_camera(self, patch: dict[str, Any]) -> dict[str, Any]:
+        state, changed = self._camera.update(patch)
+        if changed and self.powered and not self.faulted and self._serial.is_connected():
+            cmd = self._camera.build_cam_set_cmd(changed)
+            if cmd:
+                self._serial.send_cmd(cmd)
+        self._pipeline.recompose(self.scene)
+        return {"ok": True, "camera": state}
+
+    def capture_still(self, force_flash: bool | None = None) -> dict[str, Any]:
+        rgb24, w, h = self._pipeline.get_source_rgb24(self.scene)
+        res = self._camera.capture_still(
+            rgb24,
+            w,
+            h,
+            nand_dir=self._storage.nand_dir,
+            model_code=self.target.model_code,
+            force_flash=force_flash,
+        )
+        jpg_bytes = res.pop("jpeg_bytes")
+        guest_synced = False
+        if self.powered and self.ready and not self.faulted and self._serial.is_connected():
+            try:
+                self._rpc.put_file(res["guest_path"], jpg_bytes, mode="0644")
+                guest_synced = True
+            except Exception as exc:
+                self.harness_log.append(f"[sim] capture guest push skipped: {exc}")
+        res["guest_synced"] = guest_synced
+        self._schedule_transient_recompose()
+        return res
+
+    def trigger_flash(self, action: str = "test") -> dict[str, Any]:
+        res = self._camera.trigger_flash(action=action)
+        act = str(action or "test").strip().lower()
+        if self.powered and not self.faulted and self._serial.is_connected():
+            self._serial.send_cmd(f"CAM_FLASH {act}")
+        if res.get("flash_fired"):
+            self._schedule_transient_recompose()
+        return res
+
+    def set_camera_lut(self, body: dict[str, Any]) -> dict[str, Any]:
+        clear = bool(body.get("clear", False))
+        path = str(body["path"]) if body.get("path") else None
+        cube_text = str(body["cube_text"]) if body.get("cube_text") else None
+        strength = float(body["strength"]) if ("strength" in body and body["strength"] is not None) else None
+        name = str(body.get("name", ""))
+        if path:
+            path = validate_override_path(path)
+        state = self._camera.set_lut(
+            path=path,
+            cube_text=cube_text,
+            clear=clear,
+            strength=strength,
+            name=name,
+        )
+        self._pipeline.recompose(self.scene)
+        return {"ok": True, "camera": state}
+
     def device_sh(self, cmd: str, timeout: float = 15.0) -> dict[str, Any]:
         if not self.powered or not self.ready:
             raise RuntimeError("Device is offline or booting")
@@ -1066,6 +1256,7 @@ class SimFacade:
                 "input_to_frame_ms": metrics["input_to_frame_ms"],
                 "ram_mode": metrics["ram_mode"],
                 "log_status": dict(self.log_status),
+                "camera_summary": self._camera.get_summary(),
             }
 
 

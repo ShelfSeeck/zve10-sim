@@ -369,6 +369,31 @@ class Gen1AstraAdapter(CameraTargetAdapter):
         ]
         if cpio_path is not None:
             cmd.extend(["-initrd", str(cpio_path)])
+
+        # Optionally preload external official Sony RTOS coprocessor firmware (av-cam.bin)
+        # into reserved RAM when present under upstream_dir/work/boot/av-cam.bin.
+        raw_avcam_addr = self.manifest.boot.get("avcam_addr")
+        avcam_addr: int | None = None
+        if raw_avcam_addr is not None:
+            avcam_addr = int(raw_avcam_addr, 0) if isinstance(raw_avcam_addr, str) else int(raw_avcam_addr)
+        elif self.target_id == "zve10":
+            avcam_addr = 0x035C6000
+
+        avcam_path: Path | None = None
+        if boot_artifacts.get("avcam_bin"):
+            avcam_path = Path(str(boot_artifacts["avcam_bin"]))
+        elif boot_artifacts.get("upstream_dir"):
+            avcam_path = Path(str(boot_artifacts["upstream_dir"])) / "work" / "boot" / "av-cam.bin"
+
+        if avcam_addr is not None and avcam_path is not None and avcam_path.is_file():
+            try:
+                avcam_size = avcam_path.stat().st_size
+                ram_bytes = ram_mb * 1024 * 1024
+                if avcam_addr >= 0 and avcam_size > 0 and avcam_addr + avcam_size <= ram_bytes:
+                    cmd.extend(["-device", f"loader,file={avcam_path},addr=0x{avcam_addr:x},force-raw=on"])
+            except OSError:
+                pass
+
         cmd.extend([
             "-append", cmdline,
             "-display", "none", "-monitor", "none", "-no-reboot",

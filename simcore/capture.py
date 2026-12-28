@@ -704,6 +704,7 @@ class FramePipeline:
         height: int = 480,
         pixel_format: str = "rgba4444",
         ram_size: int = RAM_SIZE,
+        camera_stack: Any = None,
     ) -> None:
         self._sources: list[FrameSource] = list(sources or [])
         self._width = int(width)
@@ -711,6 +712,7 @@ class FramePipeline:
         self._pixel_format = str(pixel_format).lower()
         self._ram_size = int(ram_size)
         self._fb_bytes = self._width * self._height * PIXEL_FORMAT_BPP.get(self._pixel_format, 2)
+        self._camera_stack: Any = camera_stack
 
         self._cond = threading.Condition()
         self._state_lock = threading.Lock()
@@ -718,11 +720,13 @@ class FramePipeline:
         self._fb_pages: list[tuple[int, int, int]] = []
         self._pending_pages: list[tuple[int, int, int]] = []
         self._last_hash = -1
+        self._last_cam_token: Any = None
         self._has_boot_frame = False
         self._latest_raw_bytes: bytes | None = None
         self._latest_frame: CapturedFrame | None = None
         self._latest_comp_jpg: bytes | None = None
         self._custom_cmos_rgb24: bytes | None = None
+        self._custom_cmos_seq = 0
         self._black_jpg: bytes = lvc.encode_jpeg(
             lvc.get_backdrop("raw_black", width=self._width, height=self._height), quality=80
         )
@@ -761,14 +765,29 @@ class FramePipeline:
             self._latest_frame = None
             self._latest_comp_jpg = None
 
+    def set_camera_stack(self, camera_stack: Any) -> None:
+        with self._cond:
+            self._camera_stack = camera_stack
+            self._last_cam_token = None
+
     def set_custom_cmos(self, rgb24: bytes | None, scene: str = "scenic") -> None:
         with self._cond:
             self._custom_cmos_rgb24 = rgb24
+            self._custom_cmos_seq += 1
         self.recompose(scene)
 
     def has_custom_cmos(self) -> bool:
         with self._cond:
             return self._custom_cmos_rgb24 is not None
+
+    def get_source_rgb24(self, scene: str) -> tuple[bytes, int, int]:
+        """Return the raw unprocessed sensor/backdrop RGB24 buffer and dimensions."""
+        with self._cond:
+            cmos = self._custom_cmos_rgb24
+            w, h = self._width, self._height
+        if cmos is not None and len(cmos) == w * h * 3:
+            return cmos, w, h
+        return lvc.get_backdrop_rgb24(scene, width=w, height=h), w, h
 
     def on_frame_hint(self, phys: int, draw_us: int | None = None) -> None:
         with self._state_lock:
@@ -813,6 +832,7 @@ class FramePipeline:
             self._pending_input_ts = None
         with self._cond:
             self._last_hash = -1
+            self._last_cam_token = None
             self._has_boot_frame = False
 
     def reset_to_black(self, powered: bool = False) -> None:
@@ -830,12 +850,12 @@ class FramePipeline:
             self.guest_draw_ms = 0.0
             self.input_to_frame_ms = 0.0
 
-    def _effective_bg_locked(self, frame: CapturedFrame) -> bytes | None:
+    def _effective_bg_locked(self, frame: CapturedFrame, scene: str) -> tuple[bytes | None, str]:
         if frame.bg_rgb24 is not None:
-            return frame.bg_rgb24
+            return frame.bg_rgb24, f"playback:{frame.seq}"
         if self._custom_cmos_rgb24 is not None and len(self._custom_cmos_rgb24) == frame.width * frame.height * 3:
-            return self._custom_cmos_rgb24
-        return None
+            return self._custom_cmos_rgb24, f"cmos:{self._custom_cmos_seq}"
+        return None, f"scene:{scene}"
 
     def capture_once(self, scene: str) -> bool:
         with self._state_lock:
@@ -881,11 +901,14 @@ class FramePipeline:
         h = lvc.hash_frame64(captured.data)
         if captured.bg_rgb24 is not None:
             h ^= lvc.hash_frame64(captured.bg_rgb24)
+        cam_stack = self._camera_stack
+        cam_token = cam_stack.liveview_cache_token() if (cam_stack is not None and scene != "raw_black") else None
         with self._cond:
-            if h == self._last_hash and self._has_boot_frame:
+            if h == self._last_hash and cam_token == self._last_cam_token and self._has_boot_frame:
                 return False
             self._last_hash = h
-            bg_rgb24 = self._effective_bg_locked(captured)
+            self._last_cam_token = cam_token
+            bg_rgb24, source_key = self._effective_bg_locked(captured, scene)
 
         comp_jpg = lvc.compose_raw_to_jpeg(
             captured.data,
@@ -895,6 +918,8 @@ class FramePipeline:
             height=captured.height,
             pixel_format=captured.pixel_format,
             bg_rgb24=bg_rgb24,
+            camera_stack=cam_stack,
+            source_key=source_key,
         )
         now = time.monotonic()
         cap_ms = round((now - t0) * 1000.0, 2)
@@ -920,11 +945,16 @@ class FramePipeline:
         return True
 
     def recompose(self, scene: str) -> None:
+        cam_stack = self._camera_stack
+        cam_token = cam_stack.liveview_cache_token() if (cam_stack is not None and scene != "raw_black") else None
         with self._cond:
             frame = self._latest_frame
             if frame is None:
+                self._last_cam_token = cam_token
+                self.frame_seq += 1
+                self._cond.notify_all()
                 return
-            bg_rgb24 = self._effective_bg_locked(frame)
+            bg_rgb24, source_key = self._effective_bg_locked(frame, scene)
             self._latest_comp_jpg = lvc.compose_raw_to_jpeg(
                 frame.data,
                 scene,
@@ -933,7 +963,10 @@ class FramePipeline:
                 height=frame.height,
                 pixel_format=frame.pixel_format,
                 bg_rgb24=bg_rgb24,
+                camera_stack=cam_stack,
+                source_key=source_key,
             )
+            self._last_cam_token = cam_token
             self.frame_seq += 1
             self._cond.notify_all()
 
@@ -944,20 +977,33 @@ class FramePipeline:
                 return self._black_jpg, seq
             jpg = self._latest_comp_jpg
             cmos = self._custom_cmos_rgb24
+            cmos_seq = self._custom_cmos_seq
             w, h = self._width, self._height
+            cam_stack = self._camera_stack
         if jpg is None:
-            if cmos is not None and len(cmos) == w * h * 3:
-                jpg = lvc.encode_jpeg_rgb24(cmos, quality=80, width=w, height=h)
-            else:
-                jpg = lvc.encode_jpeg(lvc.get_backdrop(scene, width=w, height=h), quality=80)
+            skey = f"cmos:{cmos_seq}" if (cmos is not None and len(cmos) == w * h * 3) else f"scene:{scene}"
+            bg_rgb = lvc.get_processed_backdrop_rgb24(
+                scene,
+                width=w,
+                height=h,
+                bg_rgb24=cmos if (cmos is not None and len(cmos) == w * h * 3) else None,
+                camera_stack=cam_stack,
+                source_key=skey,
+            )
+            jpg = lvc.encode_jpeg_rgb24(bg_rgb, quality=80, width=w, height=h)
         return jpg, seq
 
     def get_png(self, powered: bool, scene: str, raw: bool) -> tuple[bytes, int]:
         with self._cond:
             frame = self._latest_frame
             seq = self.frame_seq
-            bg_rgb24 = self._effective_bg_locked(frame) if frame is not None else self._custom_cmos_rgb24
+            if frame is not None:
+                bg_rgb24, source_key = self._effective_bg_locked(frame, scene)
+            else:
+                bg_rgb24 = self._custom_cmos_rgb24
+                source_key = f"cmos:{self._custom_cmos_seq}" if bg_rgb24 is not None else f"scene:{scene}"
             w, h = self._width, self._height
+            cam_stack = self._camera_stack
         if not powered:
             return lvc.encode_png(lvc.get_backdrop("raw_black", width=w, height=h), compress_level=1), seq
         if raw and frame is not None:
@@ -976,11 +1022,19 @@ class FramePipeline:
                 height=frame.height,
                 pixel_format=frame.pixel_format,
                 bg_rgb24=bg_rgb24,
+                camera_stack=cam_stack,
+                source_key=source_key,
             )
             return lvc.encode_png_rgb24(comp_rgb, compress_level=1, width=frame.width, height=frame.height), seq
-        if bg_rgb24 is not None and len(bg_rgb24) == w * h * 3:
-            return lvc.encode_png_rgb24(bg_rgb24, compress_level=1, width=w, height=h), seq
-        return lvc.encode_png(lvc.get_backdrop(scene, width=w, height=h), compress_level=1), seq
+        proc_rgb = lvc.get_processed_backdrop_rgb24(
+            scene,
+            width=w,
+            height=h,
+            bg_rgb24=bg_rgb24 if (bg_rgb24 is not None and len(bg_rgb24) == w * h * 3) else None,
+            camera_stack=cam_stack,
+            source_key=source_key,
+        )
+        return lvc.encode_png_rgb24(proc_rgb, compress_level=1, width=w, height=h), seq
 
     def get_raw_bytes(self) -> bytes | None:
         with self._cond:
@@ -998,11 +1052,24 @@ class FramePipeline:
                 self._cond.wait(timeout=timeout)
             seq = self.frame_seq
             jpg = self._black_jpg if not powered else self._latest_comp_jpg
+            cmos = self._custom_cmos_rgb24
+            cmos_seq = self._custom_cmos_seq
             w, h = self._width, self._height
+            cam_stack = self._camera_stack
         if jpg is None:
-            jpg = self._black_jpg if not powered else lvc.encode_jpeg(
-                lvc.get_backdrop(scene, width=w, height=h), quality=80
-            )
+            if not powered:
+                jpg = self._black_jpg
+            else:
+                skey = f"cmos:{cmos_seq}" if (cmos is not None and len(cmos) == w * h * 3) else f"scene:{scene}"
+                bg_rgb = lvc.get_processed_backdrop_rgb24(
+                    scene,
+                    width=w,
+                    height=h,
+                    bg_rgb24=cmos if (cmos is not None and len(cmos) == w * h * 3) else None,
+                    camera_stack=cam_stack,
+                    source_key=skey,
+                )
+                jpg = lvc.encode_jpeg_rgb24(bg_rgb, quality=80, width=w, height=h)
         return jpg, seq
 
     def notify_all(self) -> None:

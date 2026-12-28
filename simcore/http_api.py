@@ -160,6 +160,10 @@ def make_handler(facade: SimFacade) -> type[BaseHTTPRequestHandler]:
             model = qs.get("model", [""])[0].strip() or None
             self._send_json(200, facade.run_doctor(target_id=model))
 
+        def _get_camera(self, query: str) -> None:
+            del query
+            self._send_json(200, facade.get_camera())
+
         def _get_frame_jpg(self, query: str) -> None:
             del query
             jpg, seq = facade.get_frame_jpg()
@@ -339,12 +343,29 @@ def make_handler(facade: SimFacade) -> type[BaseHTTPRequestHandler]:
             del body
             self._send_json(200, facade.take_screenshot())
 
+        def _post_camera(self, body: dict[str, Any]) -> None:
+            self._send_json(200, facade.update_camera(body))
+
+        def _post_camera_capture(self, body: dict[str, Any]) -> None:
+            force_flash = body.get("force_flash")
+            if force_flash is not None:
+                force_flash = bool(force_flash)
+            self._send_json(200, facade.capture_still(force_flash=force_flash))
+
+        def _post_camera_flash(self, body: dict[str, Any]) -> None:
+            action = str(body.get("action", "test"))
+            self._send_json(200, facade.trigger_flash(action=action))
+
+        def _post_camera_lut(self, body: dict[str, Any]) -> None:
+            self._send_json(200, facade.set_camera_lut(body))
+
         _GET_ROUTES: dict[str, Callable[[Handler, str], None]] = {
             "/api/state": _get_state,
             "/api/logs": _get_logs,
             "/api/targets": _get_targets,
             "/api/target/schema": _get_target_schema,
             "/api/doctor": _get_doctor,
+            "/api/camera": _get_camera,
             "/api/frame.jpg": _get_frame_jpg,
             "/api/frame.png": _get_frame_png,
             "/api/stream": _get_stream,
@@ -361,6 +382,10 @@ def make_handler(facade: SimFacade) -> type[BaseHTTPRequestHandler]:
             "/api/mode": _post_mode,
             "/api/sd": _post_sd,
             "/api/cmos": _post_cmos,
+            "/api/camera": _post_camera,
+            "/api/camera/capture": _post_camera_capture,
+            "/api/camera/flash": _post_camera_flash,
+            "/api/camera/lut": _post_camera_lut,
             "/api/device/sh": _post_device_sh,
             "/api/device/put": _post_device_put,
             "/api/device/get": _post_device_get,
@@ -371,6 +396,12 @@ def make_handler(facade: SimFacade) -> type[BaseHTTPRequestHandler]:
 
         def do_GET(self) -> None:
             u = urlparse(self.path)
+            if u.path == "/favicon.ico":
+                self.send_response(HTTPStatus.NO_CONTENT)
+                self.send_header("Content-Length", "0")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                return
             if u.path in ("/", "/index.html", "/style.css", "/app.js"):
                 self._handle_static_root(u.path)
                 return
