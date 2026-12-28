@@ -67,7 +67,7 @@ class QmpClient:
 
     def _execute_locked(
         self, command: str, arguments: dict[str, Any] | None = None, timeout: float = 4.0
-    ) -> dict[str, Any]:
+    ) -> Any:
         assert self._sock is not None
         payload = {"execute": command, "arguments": arguments or {}}
         self._sock.sendall((json.dumps(payload) + "\n").encode("utf-8"))
@@ -82,7 +82,7 @@ class QmpClient:
 
     def execute(
         self, command: str, arguments: dict[str, Any] | None = None, timeout: float = 4.0
-    ) -> dict[str, Any]:
+    ) -> Any:
         with self._lock:
             self._ensure_connected_locked()
             return self._execute_locked(command, arguments=arguments, timeout=timeout)
@@ -93,12 +93,46 @@ class QmpClient:
             self._execute_locked("pmemsave", {"val": phys, "size": size, "filename": str(shm_path)})
             return shm_path.read_bytes()[:size]
 
-    def read_pages(self, pages: list[tuple[int, int, int]]) -> bytes:
-        buf = bytearray(FB_BYTES)
-        shm_str = str(SHM_FB)
+    def read_pages(
+        self,
+        pages: list[tuple[int, int, int]],
+        shm_path: Path = SHM_FB,
+        fb_bytes: int = FB_BYTES,
+    ) -> bytes:
+        buf = bytearray(fb_bytes)
+        shm_str = str(shm_path)
         with self._lock:
             self._ensure_connected_locked()
             for phys, off, length in pages:
                 self._execute_locked("pmemsave", {"val": phys, "size": length, "filename": shm_str})
-                buf[off : off + length] = SHM_FB.read_bytes()[:length]
+                buf[off : off + length] = shm_path.read_bytes()[:length]
         return bytes(buf)
+
+    def screendump(
+        self,
+        filename: Path,
+        device: str | None = None,
+        head: int | None = None,
+        timeout: float = 4.0,
+    ) -> bytes:
+        args: dict[str, Any] = {"filename": str(filename)}
+        if device:
+            args["device"] = device
+        if head is not None:
+            args["head"] = int(head)
+        with self._lock:
+            self._ensure_connected_locked()
+            self._execute_locked("screendump", args, timeout=timeout)
+            return filename.read_bytes()
+
+    def human_monitor(
+        self,
+        command_line: str,
+        cpu_index: int | None = None,
+        timeout: float = 4.0,
+    ) -> str:
+        args: dict[str, Any] = {"command-line": str(command_line)}
+        if cpu_index is not None:
+            args["cpu-index"] = int(cpu_index)
+        res = self.execute("human-monitor-command", args, timeout=timeout)
+        return str(res) if res is not None else ""

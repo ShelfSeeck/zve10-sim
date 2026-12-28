@@ -4,20 +4,37 @@ from __future__ import annotations
 from pathlib import Path
 import subprocess
 import threading
+from typing import Callable
 
 from .config import CMDLINE, KERNEL_IMG, QEMU_BIN, ROOT, SHM_RAM
 
+CommandBuilder = Callable[[Path | None, Path | None], list[str]]
+
 
 class QemuProcess:
-    def __init__(self, qmp_sock: Path, ser_sock: Path, shm_ram: Path = SHM_RAM) -> None:
+    def __init__(
+        self,
+        qmp_sock: Path,
+        ser_sock: Path,
+        shm_ram: Path = SHM_RAM,
+        stderr_log: Path | None = None,
+        command_builder: CommandBuilder | None = None,
+    ) -> None:
         self.qmp_sock = qmp_sock
         self.ser_sock = ser_sock
         self.shm_ram = shm_ram
-        self.stderr_log = ROOT / "work" / "qemu-stderr.log"
+        self.stderr_log = stderr_log or (ROOT / "work" / "qemu-stderr.log")
+        self._command_builder: CommandBuilder | None = command_builder
         self._proc: subprocess.Popen[bytes] | None = None
         self._lock = threading.Lock()
 
-    def build_command(self, cpio_path: Path, nand_path: Path | None = None) -> list[str]:
+    def set_command_builder(self, builder: CommandBuilder | None) -> None:
+        with self._lock:
+            self._command_builder = builder
+
+    def build_command(self, cpio_path: Path | None, nand_path: Path | None = None) -> list[str]:
+        if self._command_builder is not None:
+            return self._command_builder(cpio_path, nand_path)
         del nand_path
         return [
             QEMU_BIN,
@@ -33,7 +50,12 @@ class QemuProcess:
             "-serial", f"unix:{self.ser_sock},server=on,wait=off",
         ]
 
-    def start(self, cpio_path: Path, nand_path: Path | None = None) -> subprocess.Popen[bytes]:
+    def start(
+        self,
+        cpio_path: Path | None = None,
+        nand_path: Path | None = None,
+        cmd: list[str] | None = None,
+    ) -> subprocess.Popen[bytes]:
         self.stop()
         for p in (self.qmp_sock, self.ser_sock, self.shm_ram):
             if p.exists():
@@ -41,11 +63,12 @@ class QemuProcess:
                     p.unlink()
                 except OSError:
                     pass
+        self.qmp_sock.parent.mkdir(parents=True, exist_ok=True)
         self.stderr_log.parent.mkdir(parents=True, exist_ok=True)
-        cmd = self.build_command(cpio_path, nand_path)
+        final_cmd = list(cmd) if cmd is not None else self.build_command(cpio_path, nand_path)
         err_f = self.stderr_log.open("wb")
         try:
-            proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=err_f)
+            proc = subprocess.Popen(final_cmd, stdout=subprocess.DEVNULL, stderr=err_f)
         finally:
             err_f.close()
         with self._lock:

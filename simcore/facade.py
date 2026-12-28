@@ -1,4 +1,4 @@
-"""Facade coordinating QEMU, QMP, Storage, Capture, SerialBus, DeviceRpc, and InputBridge."""
+"""Multi-camera Facade coordinating TargetRegistry, ResourceManager, QEMU, QMP, Storage, Capture, SerialBus, DeviceRpc, and InputBridge."""
 from __future__ import annotations
 
 from collections import deque
@@ -8,12 +8,14 @@ import threading
 import time
 from typing import Any, Callable
 
-from .capture import FramePipeline, MmapFrameSource, QmpPagesFrameSource, QmpPhysFrameSource
+from scripts import liveview_compose as lvc
+
+from .capture import FramePipeline
 from .config import (
+    ASSET_MIME,
     BootOptions,
     ProfileConfig,
     ROOT,
-    SHM_RAM,
     normalize_plugin_list,
     validate_lang,
     validate_mount,
@@ -23,8 +25,25 @@ from .device_rpc import DeviceRpc
 from .input_bridge import InputBridge
 from .qemu import QemuProcess
 from .qmp import QmpClient
+from .resources import ResourceManager, validate_override_path
 from .serial_bus import SerialBus
 from .storage import StorageManager
+from .target_base import CameraTargetAdapter, PreflightResult, TargetManifest
+from .targets import TargetRegistry
+
+
+def _fallback_zve10_manifest() -> TargetManifest:
+    return TargetManifest.from_dict(
+        {
+            "id": "zve10",
+            "name": "Sony ZV-E10",
+            "model_code": "ILCE-ZV-E10",
+            "generation": "gen1_astra",
+            "soc": "CXD90045",
+            "arch": "armv7",
+            "firmware": "2.03",
+        }
+    )
 
 
 class SimFacade:
@@ -33,6 +52,12 @@ class SimFacade:
         profiles: list[ProfileConfig],
         initial_opts: BootOptions,
         scene: str = "scenic",
+        model: str = "zve10",
+        registry: TargetRegistry | None = None,
+        resource_manager: ResourceManager | None = None,
+        resource_overrides: dict[str, str] | None = None,
+        strict_preflight: bool = False,
+        cmos_image: str = "",
     ) -> None:
         self.profiles = list(profiles)
         if initial_opts.plugin_log:
@@ -49,9 +74,30 @@ class SimFacade:
             force_reset_nand=initial_opts.force_reset_nand,
         )
 
+        self._resource_manager = resource_manager or ResourceManager(root=ROOT)
+        self._registry = registry or TargetRegistry(root=ROOT, resource_manager=self._resource_manager)
+        if not self._registry.has("zve10"):
+            self._registry.register_manifest(_fallback_zve10_manifest())
+        self._resource_overrides: dict[str, str] = {
+            str(k): validate_override_path(str(v))
+            for k, v in (resource_overrides or {}).items()
+            if v
+        }
+        self._strict_preflight = bool(strict_preflight)
+
+        self.model_id: str = self._registry.resolve_id(model)
+        self.target: TargetManifest = self._registry.get(self.model_id)
+        self.adapter: CameraTargetAdapter = self._registry.create_adapter(
+            self.model_id, overrides=self._resource_overrides
+        )
+
         self.powered = True
         self.ready = False
         self.booting = True
+        self.faulted = False
+        self.fault_reason = ""
+        self.preflight_result: PreflightResult = self.adapter.preflight(self._resource_overrides)
+        self.preflight_ok: bool = self.preflight_result.ok
         self.log_status: dict[str, int] = {k: 0 for k in ("menu", "fn", "qn", "caut", "ufb", "init", "wb", "pb")}
 
         self._lock = threading.RLock()
@@ -62,24 +108,27 @@ class SimFacade:
         self._gen = 0
         self._op_seq = 0
         self._boot_retries = 0
+        self._boot_artifacts: dict[str, Any] = {}
 
         self.plugin_log_lines: deque[str] = deque(maxlen=300)
         self._last_log_fetch = 0.0
         self.harness_log: deque[str] = deque(maxlen=300)
 
-        qmp_sock = ROOT / "work" / "qmp-sim.sock"
-        ser_sock = ROOT / "work" / "serial-sim.sock"
-        self._qmp = QmpClient(qmp_sock)
-        self._qemu = QemuProcess(qmp_sock, ser_sock, SHM_RAM)
-        self._storage = StorageManager()
+        self._qmp = QmpClient(self.adapter.qmp_sock)
+        self._qemu = self._build_qemu_process(self.adapter)
+        self._storage = self._build_storage_manager(self.adapter)
         self._pipeline = FramePipeline(
-            sources=[
-                MmapFrameSource(SHM_RAM),
-                QmpPhysFrameSource(self._qmp),
-                QmpPagesFrameSource(self._qmp),
-            ]
+            sources=self.adapter.create_frame_sources(self._qmp),
+            width=self.adapter.display.width,
+            height=self.adapter.display.height,
+            pixel_format=self.adapter.display.pixel_format,
+            ram_size=self.adapter.ram_size,
         )
-        self._serial = SerialBus()
+        self._serial = SerialBus(
+            exception_policy=self.adapter.exception_policy,
+            on_fault=self._on_firmware_fault,
+            fault_patterns=self.adapter.fault_patterns,
+        )
         self._rpc = DeviceRpc(self._serial)
         self._input = InputBridge(
             self._serial,
@@ -87,8 +136,53 @@ class SimFacade:
             is_powered=lambda: self.powered,
             get_state=self.get_state,
             scene=scene,
+            adapter_getter=lambda: self.adapter,
+            is_faulted=lambda: self.faulted,
         )
         self._register_serial_handlers()
+
+        if cmos_image:
+            self.set_cmos_image(path=cmos_image)
+
+    def _build_qemu_process(self, adapter: CameraTargetAdapter) -> QemuProcess:
+        def _cmd_builder(cpio: Path | None, nand: Path | None) -> list[str]:
+            del nand
+            artifacts = dict(self._boot_artifacts)
+            if cpio is not None:
+                artifacts["cpio"] = cpio
+            if "qemu_bin" not in artifacts and self.preflight_result.resolved.get("qemu_bin"):
+                artifacts["qemu_bin"] = self.preflight_result.resolved["qemu_bin"]
+            if "kernel_img" not in artifacts and self.preflight_result.resolved.get("kernel_img"):
+                artifacts["kernel_img"] = self.preflight_result.resolved["kernel_img"]
+            return adapter.build_qemu_command(
+                artifacts,
+                qmp_sock=adapter.qmp_sock,
+                ser_sock=adapter.ser_sock,
+                shm_ram=adapter.shm_ram,
+            )
+
+        return QemuProcess(
+            adapter.qmp_sock,
+            adapter.ser_sock,
+            adapter.shm_ram,
+            stderr_log=adapter.stderr_log,
+            command_builder=_cmd_builder,
+        )
+
+    def _build_storage_manager(self, adapter: CameraTargetAdapter) -> StorageManager:
+        up_str = self.preflight_result.resolved.get("upstream_dir") or self.preflight_result.upstream_dir
+        return StorageManager(
+            nand_dir=adapter.nand_dir,
+            work_dir=adapter.work_dir,
+            upstream_dir=Path(up_str) if up_str else None,
+            backup_bins=adapter.manifest.boot.get("backup_bins")
+            if isinstance(adapter.manifest.boot.get("backup_bins"), dict)
+            else None,
+            kmods=adapter.manifest.boot.get("kmods")
+            if isinstance(adapter.manifest.boot.get("kmods"), list)
+            else None,
+            patch_imdb_enabled=bool(adapter.manifest.boot.get("patch_imdb", True)),
+        )
 
     @property
     def scene(self) -> str:
@@ -147,6 +241,25 @@ class SimFacade:
         self._serial.register_prefix("SIM_LOG_STATUS ", self._on_log_status)
         self._serial.register_prefix("SIM_PLUGIN_LOG: ", self._on_plugin_log)
         self._serial.set_fallback(self._on_serial_fallback)
+
+    def _on_firmware_fault(self, gen: int, reason: str) -> None:
+        with self._lock:
+            if gen != self._gen:
+                return
+            self.faulted = True
+            self.fault_reason = reason
+            self.ready = False
+            self.booting = False
+        self.harness_log.append(f"[sim] FirmwareFault ({self.model_id}): {reason}")
+        # Halt QEMU asynchronously so we do not deadlock inside the serial reader thread
+        threading.Thread(target=self._halt_on_fault, args=(gen,), daemon=True).start()
+
+    def _halt_on_fault(self, expected_gen: int) -> None:
+        with self._lifecycle_lock:
+            with self._lock:
+                if expected_gen != self._gen:
+                    return
+            self._qemu.stop()
 
     def _on_ui_frame(self, line: str, gen: int) -> bool:
         del gen
@@ -211,13 +324,18 @@ class SimFacade:
         return False
 
     def _on_serial_fallback(self, line: str, gen: int) -> bool:
-        if self.booting and "Internal error: Oops:" in line and gen == self._gen:
-            if self._boot_retries < 6 and self._storage.last_cpio is not None:
-                self._boot_retries += 1
-                self.harness_log.append(f"[sim] early kernel Oops on boot; fast retry #{self._boot_retries}")
-                cpio = self._storage.last_cpio
-                threading.Thread(target=self._retry_launch, args=(gen, cpio), daemon=True).start()
-                return True
+        fault_reason = self.adapter.check_fault_line(line)
+        if fault_reason and gen == self._gen:
+            self._on_firmware_fault(gen, fault_reason)
+            return True
+        if self.adapter.exception_policy == "auto_escape":
+            if self.booting and ("Internal error: Oops:" in line or "Attempted to kill init!" in line) and gen == self._gen:
+                if self._boot_retries < 20 and self._storage.last_cpio is not None:
+                    self._boot_retries += 1
+                    self.harness_log.append(f"[sim] early kernel Oops on boot; fast retry #{self._boot_retries}")
+                    cpio = self._storage.last_cpio
+                    threading.Thread(target=self._retry_launch, args=(gen, cpio), daemon=True).start()
+                    return True
         if line.startswith("SIM_") or line.startswith("UI_") or "panic" in line or "BOOTIN" in line:
             self.harness_log.append(line)
         return False
@@ -251,9 +369,27 @@ class SimFacade:
     def is_stopping(self) -> bool:
         return self._stop_all
 
+    def _refresh_preflight(self) -> PreflightResult:
+        pf = self.adapter.preflight(self._resource_overrides)
+        with self._lock:
+            self.preflight_result = pf
+            self.preflight_ok = pf.ok
+        return pf
+
     def start(self) -> None:
         threading.Thread(target=self._capture_worker, daemon=True).start()
         threading.Thread(target=self._status_poller, daemon=True).start()
+        pf = self._refresh_preflight()
+        if not pf.ok:
+            with self._lock:
+                self.ready = False
+                self.booting = False
+            self.harness_log.append(
+                f"[sim] preflight failed for {self.model_id}: {len(pf.missing)} missing resource(s)"
+            )
+            for item in pf.missing:
+                self.harness_log.append(f"[sim] missing: {item}")
+            return
         self.reload(self.opts)
 
     def shutdown(self) -> None:
@@ -268,6 +404,8 @@ class SimFacade:
         with self._lock:
             self.ready = False
             self.booting = True
+            self.faulted = False
+            self.fault_reason = ""
             self._input.reset_volatile()
             self.log_status = {k: 0 for k in self.log_status}
         if clear_logs:
@@ -277,7 +415,12 @@ class SimFacade:
 
     def _stop_qemu(self, sync_persist: bool = True) -> None:
         with self._lifecycle_lock:
-            if sync_persist and self._qemu.is_alive() and self._serial.is_connected():
+            if (
+                sync_persist
+                and self.target.capabilities.persistent_nand
+                and self._qemu.is_alive()
+                and self._serial.is_connected()
+            ):
                 self._storage.sync_from_guest(self._rpc, self.harness_log.append)
                 ack = self._serial.send_cmd("PREPARE_SHUTDOWN", wait_prefix="SIM_SYNC_OK", timeout=1.5)
                 if ack is None:
@@ -290,14 +433,38 @@ class SimFacade:
             self._qmp.close()
             self._pipeline.reset_capture_state()
             self._qemu.stop()
+            self.adapter.on_qemu_stopped()
 
-    def _launch_qemu(self, cpio_path: Path) -> None:
+    def _launch_qemu(self, cpio_path: Path | None, boot_artifacts: dict[str, Any] | None = None) -> None:
         with self._lifecycle_lock:
+            pf = self._refresh_preflight()
+            if not pf.ok:
+                with self._lock:
+                    self.ready = False
+                    self.booting = False
+                self.harness_log.append(f"[sim] cannot launch {self.model_id}: preflight failed ({pf.error})")
+                return
             self._stop_qemu(sync_persist=True)
             self._reset_runtime_state(clear_logs=False)
             with self._lock:
                 gen = self._gen
-            self._qemu.start(cpio_path)
+            artifacts = dict(boot_artifacts) if boot_artifacts is not None else dict(self._boot_artifacts)
+            if cpio_path is not None:
+                artifacts["cpio"] = cpio_path
+            if "qemu_bin" not in artifacts and pf.resolved.get("qemu_bin"):
+                artifacts["qemu_bin"] = pf.resolved["qemu_bin"]
+            if "kernel_img" not in artifacts and pf.resolved.get("kernel_img"):
+                artifacts["kernel_img"] = pf.resolved["kernel_img"]
+            self._boot_artifacts = artifacts
+
+            cmd = self.adapter.build_qemu_command(
+                artifacts,
+                qmp_sock=self.adapter.qmp_sock,
+                ser_sock=self.adapter.ser_sock,
+                shm_ram=self.adapter.shm_ram,
+            )
+            proc = self._qemu.start(cpio_path, cmd=cmd)
+            self.adapter.on_qemu_started(proc, artifacts)
             self._serial.attach(
                 gen,
                 self._qemu.ser_sock,
@@ -318,18 +485,45 @@ class SimFacade:
                     return
                 if expected_op_seq is not None and expected_op_seq != self._op_seq:
                     return
-            self._storage.ensure_nand(
-                lang=opts.lang,
-                force_reset=force_reset_nand,
-                sd_overlay=opts.sd_overlay or None,
-            )
-            cpio = self._storage.stage(opts)
+
+            if self.adapter.is_legacy_zve10:
+                try:
+                    self._storage.ensure_nand(
+                        lang=opts.lang,
+                        force_reset=force_reset_nand,
+                        sd_overlay=opts.sd_overlay or None,
+                    )
+                    cpio = self._storage.stage(opts)
+                except FileNotFoundError as exc:
+                    self._refresh_preflight()
+                    with self._lock:
+                        self.preflight_ok = False
+                        self.ready = False
+                        self.booting = False
+                    self.harness_log.append(f"[sim] staging resource missing: {exc}")
+                    return
+                with self._lock:
+                    if self._stop_all or not self.powered:
+                        return
+                    if expected_op_seq is not None and expected_op_seq != self._op_seq:
+                        return
+                self._launch_qemu(cpio)
+                return
+
+            pf = self._refresh_preflight()
+            if not pf.ok:
+                with self._lock:
+                    self.ready = False
+                    self.booting = False
+                self.harness_log.append(f"[sim] preflight failed for {self.model_id}: {pf.error}")
+                return
+            artifacts = self.adapter.prepare_boot(opts, self._storage, pf, force_reset_nand=force_reset_nand)
             with self._lock:
                 if self._stop_all or not self.powered:
                     return
                 if expected_op_seq is not None and expected_op_seq != self._op_seq:
                     return
-            self._launch_qemu(cpio)
+            self._launch_qemu(artifacts.get("cpio"), boot_artifacts=artifacts)
 
     def _begin_async_boot(self, label: str, fn: Callable[[int], None]) -> int:
         with self._lock:
@@ -337,6 +531,8 @@ class SimFacade:
             self.powered = True
             self.ready = False
             self.booting = True
+            self.faulted = False
+            self.fault_reason = ""
             self._boot_retries = 0
             expected_op_seq = self._op_seq
 
@@ -382,7 +578,7 @@ class SimFacade:
                 self._boot_retries = 0
             self._reset_runtime_state(clear_logs=True)
             self.harness_log.append(
-                f"[sim] staging initramfs profile={opts.profile_id} "
+                f"[sim] staging model={self.model_id} profile={opts.profile_id} "
                 f"plugins={opts.plugins or ['stock']} lang={opts.lang}"
             )
             reset_nand = self.opts.force_reset_nand
@@ -394,9 +590,164 @@ class SimFacade:
         return {
             "ok": True,
             "reloading": True,
+            "model": self.model_id,
             "profile": opts.profile_id,
             "plugins": list(opts.plugins),
         }
+
+    def list_targets(self) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for m in self._registry.list_targets():
+            overrides = self._resource_overrides if m.id == self.model_id else None
+            pf = self._resource_manager.preflight(m, overrides=overrides)
+            out.append(
+                {
+                    "id": m.id,
+                    "name": m.name,
+                    "model_code": m.model_code,
+                    "generation": m.generation,
+                    "soc": m.soc,
+                    "arch": m.arch,
+                    "firmware": m.firmware,
+                    "aliases": list(m.aliases),
+                    "active": m.id == self.model_id,
+                    "preflight_ok": pf.ok,
+                    "missing_count": len(pf.missing),
+                    "faulted": self.faulted if m.id == self.model_id else False,
+                    "capabilities": m.capabilities.to_dict(),
+                    "display": m.display.to_dict(),
+                }
+            )
+        return out
+
+    def get_target_schema(self, target_id: str | None = None) -> dict[str, Any]:
+        if target_id:
+            adapter = self._registry.create_adapter(target_id)
+            pf = adapter.preflight()
+            schema = adapter.get_body_schema()
+        else:
+            adapter = self.adapter
+            pf = self._refresh_preflight()
+            schema = adapter.get_body_schema(overrides=self._resource_overrides)
+        schema["preflight_ok"] = pf.ok
+        schema["preflight"] = pf.to_dict()
+        return schema
+
+    def switch_target(
+        self,
+        target_id: str,
+        lang: str | None = None,
+        auto_boot: bool = True,
+    ) -> dict[str, Any]:
+        resolved_id = self._registry.resolve_id(target_id)
+        if lang is not None:
+            validate_lang(lang)
+
+        with self._lifecycle_lock:
+            with self._lock:
+                self._op_seq += 1
+            self._stop_qemu(sync_persist=True)
+
+            new_target = self._registry.get(resolved_id)
+            new_adapter = self._registry.create_adapter(resolved_id)
+            pf = new_adapter.preflight()
+
+            with self._lock:
+                self.model_id = resolved_id
+                self.target = new_target
+                self.adapter = new_adapter
+                self._resource_overrides = {}
+                self._boot_artifacts = {}
+                self.preflight_result = pf
+                self.preflight_ok = pf.ok
+                self.faulted = False
+                self.fault_reason = ""
+                self.ready = False
+                self.booting = bool(auto_boot and self.powered and pf.ok)
+                if lang is not None:
+                    self.opts.lang = lang
+
+            self._qmp = QmpClient(new_adapter.qmp_sock)
+            self._qemu = self._build_qemu_process(new_adapter)
+            self._storage = self._build_storage_manager(new_adapter)
+            self._pipeline.set_sources(
+                sources=new_adapter.create_frame_sources(self._qmp),
+                width=new_adapter.display.width,
+                height=new_adapter.display.height,
+                pixel_format=new_adapter.display.pixel_format,
+                ram_size=new_adapter.ram_size,
+            )
+            self._serial.set_exception_policy(
+                new_adapter.exception_policy,
+                on_fault=self._on_firmware_fault,
+                fault_patterns=new_adapter.fault_patterns,
+            )
+            self._input.reset_volatile()
+            self.harness_log.append(
+                f"[sim] switched target -> {resolved_id} ({new_target.generation}, preflight_ok={pf.ok})"
+            )
+
+            if auto_boot and self.powered and pf.ok:
+                self._begin_async_boot(
+                    "switch_target",
+                    lambda op_seq: self.reload(self.opts, expected_op_seq=op_seq),
+                )
+            else:
+                with self._lock:
+                    self.booting = False
+                    self.ready = False
+                self._pipeline.reset_to_black(powered=False)
+
+        return {
+            "ok": True,
+            "model": self.model_id,
+            "name": self.target.name,
+            "generation": self.target.generation,
+            "preflight_ok": pf.ok,
+            "preflight": pf.to_dict(),
+        }
+
+    def run_doctor(self, target_id: str | None = None) -> dict[str, Any]:
+        if target_id and target_id.lower() != "all":
+            manifests = [self._registry.get(target_id)]
+        else:
+            manifests = self._registry.list_targets()
+        ov_by_target = {self.model_id: self._resource_overrides} if self._resource_overrides else {}
+        summary = self._resource_manager.export_summary(manifests, overrides_by_target=ov_by_target)
+        summary["active"] = self.model_id
+        return summary
+
+    def resolve_target_asset(self, target_id: str, filename: str) -> tuple[Path, str]:
+        if not filename or "/" in filename or "\\" in filename or filename in (".", ".."):
+            raise FileNotFoundError("Invalid asset filename")
+        manifest = self._registry.get(target_id)
+        overrides = self._resource_manager.get_target_overrides(manifest.id)
+        if manifest.id == self.model_id:
+            overrides.update(self._resource_overrides)
+
+        cand: Path | None = None
+        if filename == "override_top" and overrides.get("body_top_image"):
+            cand = Path(validate_override_path(overrides["body_top_image"])).resolve()
+        elif filename == "override_rear" and overrides.get("body_rear_image"):
+            cand = Path(validate_override_path(overrides["body_rear_image"])).resolve()
+        else:
+            search_dirs: list[Path] = []
+            if manifest.target_dir is not None:
+                search_dirs.append((manifest.target_dir / "assets").resolve())
+                search_dirs.append(manifest.target_dir.resolve())
+            search_dirs.append((ROOT / "web" / "assets").resolve())
+            for base in search_dirs:
+                p = (base / filename).resolve()
+                if p.parent == base and p.is_file():
+                    cand = p
+                    break
+
+        if cand is None or not cand.is_file():
+            raise FileNotFoundError(f"Target asset not found: {target_id}/{filename}")
+        ctype = ASSET_MIME.get(cand.suffix.lower())
+        if not ctype:
+            raise FileNotFoundError(f"Unsupported asset MIME type: {cand.suffix}")
+        return cand, ctype
 
     def power_off(self) -> None:
         with self._lock:
@@ -440,6 +791,8 @@ class SimFacade:
                 self.powered = True
                 self.ready = False
                 self.booting = True
+                self.faulted = False
+                self.fault_reason = ""
                 self._boot_retries = 0
             self.harness_log.append("[sim] device REBOOT (host NAND preserved)")
             self._stage_and_launch(self.opts, expected_op_seq=expected_op_seq, force_reset_nand=False)
@@ -543,6 +896,44 @@ class SimFacade:
     ) -> dict[str, Any]:
         return self._input.send_touch(action=action, x=x, y=y, x2=x2, y2=y2, steps=steps)
 
+    def set_mode_dial(self, mode: str | int) -> dict[str, Any]:
+        return self._input.set_mode_dial(mode)
+
+    def set_still_movie_sq(self, mode: str | int) -> dict[str, Any]:
+        return self._input.set_still_movie_sq(mode)
+
+    def sd_action(self, action: str = "status", image_path: str | None = None) -> dict[str, Any]:
+        res = self.adapter.sd_action(action=action, image_path=image_path, qmp=self._qmp, serial=self._serial)
+        if res.get("ok") and "inserted" in res:
+            self._input.sd_inserted = bool(res["inserted"])
+        return res
+
+    def set_cmos_image(
+        self,
+        data: bytes | None = None,
+        path: str | None = None,
+        clear: bool = False,
+    ) -> dict[str, Any]:
+        disp = self.adapter.display
+        if clear or (data is None and not path):
+            self._pipeline.set_custom_cmos(None, scene=self.scene)
+            res = self.adapter.set_cmos_image(None, width=disp.width, height=disp.height)
+            res["active"] = False
+            return res
+        raw_bytes = data
+        if raw_bytes is None and path:
+            clean = validate_override_path(path)
+            p = Path(clean)
+            if not p.is_file():
+                raise FileNotFoundError(f"CMOS image not found: {clean}")
+            raw_bytes = p.read_bytes()
+        assert raw_bytes is not None
+        rgb24 = lvc.decode_image_to_rgb24(raw_bytes, width=disp.width, height=disp.height)
+        self._pipeline.set_custom_cmos(rgb24, scene=self.scene)
+        res = self.adapter.set_cmos_image(rgb24, width=disp.width, height=disp.height)
+        res["active"] = True
+        return res
+
     def update_sim(self, body: dict[str, Any]) -> dict[str, Any]:
         return self._input.update_sim(body)
 
@@ -565,19 +956,19 @@ class SimFacade:
 
     def _capture_worker(self) -> None:
         while not self._stop_all:
-            triggered = self._capture_ev.wait(timeout=2.0)
+            triggered = self._capture_ev.wait(timeout=0.5)
             self._capture_ev.clear()
             if self._stop_all:
                 continue
             if not self._pipeline.has_target() or not self._qemu.is_alive():
                 continue
-            if triggered or self._pipeline.needs_boot_frame():
+            if triggered or self._pipeline.needs_boot_frame() or self.target.generation != "gen1_astra":
                 self._pipeline.capture_once(self.scene)
 
     def _status_poller(self) -> None:
         while not self._stop_all:
             time.sleep(1.2)
-            if self.ready and self._serial.is_connected():
+            if self.ready and self._serial.is_connected() and self.target.generation == "gen1_astra":
                 self._serial.send_cmd("LOG_STATUS")
 
     def refresh_plugin_log(self) -> None:
@@ -614,17 +1005,42 @@ class SimFacade:
         return self._pipeline.wait_next_jpeg(last_seq, self.powered, self.scene, timeout=timeout)
 
     def take_screenshot(self, out_dir: Path | None = None) -> dict[str, Any]:
-        return self._storage.save_screenshot(self._pipeline.get_raw_bytes(), self.scene, out_dir=out_dir)
+        return self._storage.save_screenshot(
+            self._pipeline.get_raw_bytes(),
+            self.scene,
+            out_dir=out_dir,
+            frame=self._pipeline.get_latest_frame(),
+        )
 
     def get_state(self) -> dict[str, Any]:
         box_c = round((1000.0 - self.temp_box_raw) * 0.105, 1)
         batt_c = round((self.temp_batt_f - 32.0) * 5.0 / 9.0, 1)
         metrics = self._pipeline.metrics()
         with self._lock:
+            pf_dict = self.preflight_result.to_dict()
             return {
+                "model": self.model_id,
+                "target_name": self.target.name,
+                "model_code": self.target.model_code,
+                "generation": self.target.generation,
+                "soc": self.target.soc,
+                "arch": self.target.arch,
+                "firmware": self.target.firmware,
                 "powered": self.powered,
                 "ready": self.ready,
                 "booting": self.booting,
+                "preflight_ok": self.preflight_ok,
+                "missing_resources": list(self.preflight_result.missing),
+                "preflight": pf_dict,
+                "faulted": self.faulted,
+                "fault_reason": self.fault_reason,
+                "capabilities": self.target.capabilities.to_dict(),
+                "display": self.target.display.to_dict(),
+                "mode_dial": self._input.mode_dial,
+                "still_movie_sq": self._input.still_movie_sq,
+                "sd_inserted": self._input.sd_inserted,
+                "custom_cmos": self._pipeline.has_custom_cmos(),
+                "extra": self.adapter.get_extra_state(),
                 "profile": self.opts.profile_id,
                 "plugins": list(self.opts.plugins),
                 "sd_overlay": self.opts.sd_overlay,

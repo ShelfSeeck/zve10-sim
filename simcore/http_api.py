@@ -10,7 +10,7 @@ import math
 import socket
 import time
 from typing import Any, Callable
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from .config import ASSET_MIME, MAX_JSON_BYTES, PayloadTooLargeError, ROOT, validate_lang
 from .facade import SimFacade
@@ -109,6 +109,20 @@ def make_handler(facade: SimFacade) -> type[BaseHTTPRequestHandler]:
                 return
             self._send_bytes(200, ctype, fp.read_bytes(), {"Cache-Control": "public, max-age=3600"})
 
+        def _handle_target_asset(self, tail: str) -> None:
+            parts = tail.split("/")
+            if len(parts) != 2:
+                self.send_error(HTTPStatus.NOT_FOUND)
+                return
+            model = unquote(parts[0])
+            fname = unquote(parts[1])
+            try:
+                fp, ctype = facade.resolve_target_asset(model, fname)
+            except (KeyError, FileNotFoundError, ValueError):
+                self.send_error(HTTPStatus.NOT_FOUND)
+                return
+            self._send_bytes(200, ctype, fp.read_bytes(), {"Cache-Control": "public, max-age=3600"})
+
         def _handle_js(self, rel: str) -> None:
             if not rel or "/" in rel or "\\" in rel or rel in (".", "..") or not rel.endswith(".js"):
                 self.send_error(HTTPStatus.NOT_FOUND)
@@ -131,6 +145,20 @@ def make_handler(facade: SimFacade) -> type[BaseHTTPRequestHandler]:
         def _get_logs(self, query: str) -> None:
             del query
             self._send_json(200, facade.get_logs())
+
+        def _get_targets(self, query: str) -> None:
+            del query
+            self._send_json(200, {"ok": True, "active": facade.model_id, "targets": facade.list_targets()})
+
+        def _get_target_schema(self, query: str) -> None:
+            qs = parse_qs(query)
+            model = qs.get("model", [""])[0].strip() or None
+            self._send_json(200, facade.get_target_schema(target_id=model))
+
+        def _get_doctor(self, query: str) -> None:
+            qs = parse_qs(query)
+            model = qs.get("model", [""])[0].strip() or None
+            self._send_json(200, facade.run_doctor(target_id=model))
 
         def _get_frame_jpg(self, query: str) -> None:
             del query
@@ -231,6 +259,51 @@ def make_handler(facade: SimFacade) -> type[BaseHTTPRequestHandler]:
             opts = facade.build_reload_options(body)
             self._send_json(200, facade.reload_async(opts))
 
+        def _post_target_switch(self, body: dict[str, Any]) -> None:
+            model = str(body.get("model") or body.get("target") or "").strip()
+            if not model:
+                raise ValueError("Missing required 'model'")
+            raw_lang = body.get("lang")
+            lang = validate_lang(str(raw_lang)) if raw_lang is not None else None
+            auto_boot = bool(body.get("auto_boot", True))
+            self._send_json(200, facade.switch_target(model, lang=lang, auto_boot=auto_boot))
+
+        def _post_mode(self, body: dict[str, Any]) -> None:
+            results: dict[str, Any] = {"ok": True}
+            if "mode" in body or "mode_dial" in body:
+                raw_mode = body["mode"] if "mode" in body else body["mode_dial"]
+                res = facade.set_mode_dial(raw_mode)
+                results.update(res)
+            if "shoot_mode" in body or "still_movie_sq" in body:
+                raw_sm = body["shoot_mode"] if "shoot_mode" in body else body["still_movie_sq"]
+                res = facade.set_still_movie_sq(raw_sm)
+                results.update(res)
+            if len(results) == 1:
+                raise ValueError("Expected 'mode', 'mode_dial', 'shoot_mode', or 'still_movie_sq'")
+            self._send_json(200, results)
+
+        def _post_sd(self, body: dict[str, Any]) -> None:
+            action = str(body.get("action", "status"))
+            image = str(body.get("image") or body.get("path") or "").strip() or None
+            self._send_json(200, facade.sd_action(action=action, image_path=image))
+
+        def _post_cmos(self, body: dict[str, Any]) -> None:
+            if body.get("clear"):
+                self._send_json(200, facade.set_cmos_image(clear=True))
+                return
+            if "data_b64" in body and body["data_b64"]:
+                try:
+                    raw = base64.b64decode(str(body["data_b64"]), validate=True)
+                except (binascii.Error, ValueError) as exc:
+                    raise ValueError(f"Invalid base64 CMOS payload: {exc}") from exc
+                self._send_json(200, facade.set_cmos_image(data=raw))
+                return
+            path = str(body.get("path", "")).strip()
+            if not path:
+                self._send_json(200, facade.set_cmos_image(clear=True))
+                return
+            self._send_json(200, facade.set_cmos_image(path=path))
+
         def _post_device_sh(self, body: dict[str, Any]) -> None:
             cmd = str(body.get("cmd", ""))
             timeout_s = float(body.get("timeout", 15.0))
@@ -269,6 +342,9 @@ def make_handler(facade: SimFacade) -> type[BaseHTTPRequestHandler]:
         _GET_ROUTES: dict[str, Callable[[Handler, str], None]] = {
             "/api/state": _get_state,
             "/api/logs": _get_logs,
+            "/api/targets": _get_targets,
+            "/api/target/schema": _get_target_schema,
+            "/api/doctor": _get_doctor,
             "/api/frame.jpg": _get_frame_jpg,
             "/api/frame.png": _get_frame_png,
             "/api/stream": _get_stream,
@@ -281,6 +357,10 @@ def make_handler(facade: SimFacade) -> type[BaseHTTPRequestHandler]:
             "/api/touch": _post_touch,
             "/api/sim": _post_sim,
             "/api/reload": _post_reload,
+            "/api/target/switch": _post_target_switch,
+            "/api/mode": _post_mode,
+            "/api/sd": _post_sd,
+            "/api/cmos": _post_cmos,
             "/api/device/sh": _post_device_sh,
             "/api/device/put": _post_device_put,
             "/api/device/get": _post_device_get,
@@ -294,6 +374,9 @@ def make_handler(facade: SimFacade) -> type[BaseHTTPRequestHandler]:
             if u.path in ("/", "/index.html", "/style.css", "/app.js"):
                 self._handle_static_root(u.path)
                 return
+            if u.path.startswith("/assets/target/"):
+                self._handle_target_asset(u.path[len("/assets/target/"):])
+                return
             if u.path.startswith("/assets/"):
                 self._handle_asset(u.path[len("/assets/"):])
                 return
@@ -304,7 +387,12 @@ def make_handler(facade: SimFacade) -> type[BaseHTTPRequestHandler]:
             if fn is None:
                 self.send_error(HTTPStatus.NOT_FOUND)
                 return
-            fn(self, u.query)
+            try:
+                fn(self, u.query)
+            except (KeyError, FileNotFoundError) as exc:
+                self._send_json(404, {"ok": False, "error": str(exc)})
+            except ValueError as exc:
+                self._send_json(400, {"ok": False, "error": str(exc)})
 
         def do_POST(self) -> None:
             u = urlparse(self.path)
@@ -319,7 +407,7 @@ def make_handler(facade: SimFacade) -> type[BaseHTTPRequestHandler]:
                 self._send_json(413, {"ok": False, "error": str(exc)})
             except (ValueError, TypeError, OverflowError) as exc:
                 self._send_json(400, {"ok": False, "error": str(exc)})
-            except FileNotFoundError as exc:
+            except (KeyError, FileNotFoundError) as exc:
                 self._send_json(404, {"ok": False, "error": str(exc)})
             except TimeoutError as exc:
                 self._send_json(504, {"ok": False, "error": str(exc)})

@@ -13,29 +13,58 @@ from scripts.make_nand import NAND_DIR, ensure_nand_dir
 from scripts.stage_initramfs import stage as stage_initramfs
 
 from .config import BootOptions, ROOT
+from .target_base import CapturedFrame
 
 
 class StorageManager:
-    def __init__(self, nand_dir: Path | None = None) -> None:
+    def __init__(
+        self,
+        nand_dir: Path | None = None,
+        work_dir: Path | None = None,
+        upstream_dir: Path | None = None,
+        harness_dir: Path | None = None,
+        backup_bins: dict[str, str] | None = None,
+        kmods: list[str] | None = None,
+        patch_imdb_enabled: bool = True,
+    ) -> None:
         self.last_cpio: Path | None = None
-        self.nand_dir: Path = nand_dir or NAND_DIR
+        self.work_dir: Path = work_dir or (ROOT / "work")
+        self.nand_dir: Path = nand_dir or (work_dir / "nand" if work_dir is not None else NAND_DIR)
+        self.upstream_dir: Path | None = upstream_dir
+        self.harness_dir: Path | None = harness_dir
+        self.backup_bins: dict[str, str] | None = backup_bins
+        self.kmods: list[str] | None = kmods
+        self.patch_imdb_enabled: bool = patch_imdb_enabled
 
     def ensure_nand(
         self,
         lang: str = "cn",
         force_reset: bool = False,
         sd_overlay: str | None = None,
+        upstream_dir: Path | None = None,
+        backup_bins: dict[str, str] | None = None,
+        require_upstream: bool = False,
     ) -> Path:
         path = ensure_nand_dir(
             lang=lang,
             force_reset=force_reset,
             sd_overlay=sd_overlay,
             nand_dir=self.nand_dir,
+            upstream_dir=upstream_dir or self.upstream_dir,
+            backup_bins=backup_bins or self.backup_bins,
+            require_upstream=require_upstream,
         )
         self.nand_dir = path
         return path
 
-    def stage(self, opts: BootOptions) -> Path:
+    def stage(
+        self,
+        opts: BootOptions,
+        upstream_dir: Path | None = None,
+        harness_dir: Path | None = None,
+        backup_bins: dict[str, str] | None = None,
+        kmods: list[str] | None = None,
+    ) -> Path:
         cpio = stage_initramfs(
             plugins=opts.plugins,
             lang=opts.lang,
@@ -43,6 +72,13 @@ class StorageManager:
             fs_overlay=opts.fs_overlay or None,
             guest_env=opts.guest_env or None,
             strict_warmboot=opts.strict_warmboot,
+            upstream_dir=upstream_dir or self.upstream_dir,
+            work_dir=self.work_dir,
+            nand_dir=self.nand_dir,
+            harness_dir=harness_dir or self.harness_dir,
+            backup_bins=backup_bins or self.backup_bins,
+            kmods=kmods if kmods is not None else self.kmods,
+            patch_imdb_enabled=self.patch_imdb_enabled,
         )
         self.last_cpio = cpio
         return cpio
@@ -166,13 +202,37 @@ class StorageManager:
         raw_bytes: bytes | None,
         scene: str,
         out_dir: Path | None = None,
+        frame: CapturedFrame | None = None,
     ) -> dict[str, Any]:
         target_dir = out_dir or (ROOT / "output" / "screenshots")
         target_dir.mkdir(parents=True, exist_ok=True)
         ts = time.strftime("%Y%m%d_%H%M%S")
         comp_p = target_dir / f"shot_{ts}_composed.png"
         raw_p = target_dir / f"shot_{ts}_raw.png"
-        if raw_bytes is not None:
+        if frame is not None:
+            comp_rgb = lvc.compose_raw_to_rgb24(
+                frame.data,
+                scene,
+                width=frame.width,
+                height=frame.height,
+                pixel_format=frame.pixel_format,
+                bg_rgb24=frame.bg_rgb24,
+            )
+            comp_p.write_bytes(
+                lvc.encode_png_rgb24(comp_rgb, compress_level=1, width=frame.width, height=frame.height)
+            )
+            raw_p.write_bytes(
+                lvc.encode_png(
+                    lvc.decode_raw_rgba(
+                        frame.data,
+                        width=frame.width,
+                        height=frame.height,
+                        pixel_format=frame.pixel_format,
+                    ),
+                    compress_level=1,
+                )
+            )
+        elif raw_bytes is not None:
             comp_rgb = lvc.compose_raw_to_rgb24(raw_bytes, scene)
             comp_p.write_bytes(lvc.encode_png_rgb24(comp_rgb, compress_level=1))
             raw_p.write_bytes(lvc.encode_png(lvc.decode_raw_rgba(raw_bytes), compress_level=1))

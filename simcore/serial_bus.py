@@ -8,10 +8,25 @@ import time
 from typing import Callable
 
 LineCallback = Callable[[str, int], bool | None]
+FaultCallback = Callable[[int, str], None]
+
+DEFAULT_FAULT_PATTERNS: tuple[str, ...] = (
+    "Kernel panic",
+    "Unhandled fault",
+    "Synchronous External Abort",
+    "SError Interrupt",
+    "FirmwareFault",
+    "Unable to handle kernel",
+)
 
 
 class SerialBus:
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        exception_policy: str = "auto_escape",
+        on_fault: FaultCallback | None = None,
+        fault_patterns: tuple[str, ...] | None = None,
+    ) -> None:
         self._ser_lock = threading.Lock()
         self._wait_lock = threading.Lock()
         self._sock: socket.socket | None = None
@@ -21,6 +36,25 @@ class SerialBus:
         self._prefix_handlers: list[tuple[str, LineCallback]] = []
         self._exact_handlers: dict[str, LineCallback] = {}
         self._fallback_handler: LineCallback | None = None
+        self.exception_policy: str = exception_policy
+        self._on_fault: FaultCallback | None = on_fault
+        self._fault_patterns: tuple[str, ...] = (
+            tuple(fault_patterns) if fault_patterns is not None else DEFAULT_FAULT_PATTERNS
+        )
+
+    def set_exception_policy(
+        self,
+        policy: str,
+        on_fault: FaultCallback | None = None,
+        fault_patterns: tuple[str, ...] | list[str] | None = None,
+    ) -> None:
+        if policy not in ("auto_escape", "fault_halt", "ignore"):
+            raise ValueError(f"Unsupported exception_policy: {policy!r}")
+        self.exception_policy = policy
+        if on_fault is not None:
+            self._on_fault = on_fault
+        if fault_patterns is not None:
+            self._fault_patterns = tuple(str(p) for p in fault_patterns)
 
     def register_prefix(self, prefix: str, cb: LineCallback) -> None:
         self._prefix_handlers.append((prefix, cb))
@@ -138,6 +172,16 @@ class SerialBus:
         t.start()
         return t
 
+    def _match_fault_line(self, line: str) -> str | None:
+        if line.startswith("SIM_PLUGIN_LOG:"):
+            return None
+        if "Entering exception monitor." in line or "Exception>" in line:
+            return f"Exception monitor triggered: {line[:160]}"
+        for pat in self._fault_patterns:
+            if pat in line:
+                return f"FirmwareFault ({pat}): {line[:160]}"
+        return None
+
     def _worker(
         self,
         gen: int,
@@ -181,21 +225,37 @@ class SerialBus:
         reason = "serial EOF"
         buf = bytearray()
         last_exc_escape = 0.0
+        fault_notified = False
 
-        def _maybe_escape_exception_monitor(trigger: str) -> None:
-            nonlocal last_exc_escape
+        def _maybe_handle_exception(trigger: str, detail: str = "") -> bool:
+            nonlocal last_exc_escape, fault_notified
+            policy = self.exception_policy
+            if policy == "ignore":
+                return False
+            if policy == "fault_halt":
+                if not fault_notified:
+                    fault_notified = True
+                    msg = detail or f"FirmwareFault detected ({trigger})"
+                    if on_error:
+                        on_error(msg)
+                    if self._on_fault:
+                        self._on_fault(gen, msg)
+                return True
+
+            # Default: auto_escape (Gen1 Astra)
             now = time.monotonic()
             if now - last_exc_escape < 0.2:
-                return
+                return False
             last_exc_escape = now
             with self._ser_lock:
                 if self._sock is s and not self._stop_all and gen == self._gen:
                     try:
                         s.sendall(b"exit\n")
                     except OSError:
-                        return
+                        return False
             if on_error:
                 on_error(f"kernel Exception> monitor detected ({trigger}); auto-sent 'exit'")
+            return False
 
         try:
             while not self._stop_all and gen == self._gen:
@@ -212,10 +272,16 @@ class SerialBus:
                         line = bytes(buf[:nl]).decode("utf-8", errors="replace").rstrip("\r")
                         del buf[: nl + 1]
                         if line:
-                            if not line.startswith("SIM_PLUGIN_LOG:") and (
+                            if self.exception_policy == "fault_halt":
+                                fault_msg = self._match_fault_line(line)
+                                if fault_msg:
+                                    _maybe_handle_exception("line", fault_msg)
+                                    reason = fault_msg
+                                    return
+                            elif not line.startswith("SIM_PLUGIN_LOG:") and (
                                 "Entering exception monitor." in line or "Exception>" in line
                             ):
-                                _maybe_escape_exception_monitor("line")
+                                _maybe_handle_exception("line")
                             try:
                                 if self.dispatch_line(line, gen):
                                     return
@@ -223,7 +289,9 @@ class SerialBus:
                                 if on_error:
                                     on_error(f"serial parse error: {exc} line={line[:80]}")
                     if b"Exception>" in buf and not buf.startswith(b"SIM_PLUGIN_LOG:"):
-                        _maybe_escape_exception_monitor("prompt")
+                        if _maybe_handle_exception("prompt", "Exception> monitor prompt detected"):
+                            reason = "Exception> monitor prompt detected"
+                            return
                 except socket.timeout:
                     continue
                 except OSError as exc:
