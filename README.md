@@ -6,10 +6,10 @@ Run real Sony ZV-E10 (Mark I, FW 2.03) firmware in QEMU as an interactive virtua
 
 ## What You Can Do
 
-- **Develop & test camera plugins safely**: Run stock FW 2.03 (`bootin.elf` + `im.elf`) on PC to verify ARMv7 `.so` plugins, menus, OSD overlays, and symbol offsets without risking hardware.
-- **Operate a virtual ZV-E10 in the browser**: Click, hold, or slide every body button, dial, zoom rocker, power switch, and 640×480 touchscreen over live 60 fps MJPEG output.
-- **Test real deployment & persistence**: Push `.so` files to `/log/`, enable `/setting/mode/preload`, reboot or power-cycle, and keep `/setting`, `/log`, and `/mnt/sd` intact.
-- **Plug in external tools & automation**: Drive the simulator via `bin/sim-cam.py` (`--cam-py` / JSON-line `rpc`) or HTTP APIs, toggle language/flip/exposure/thermal stubs, and capture screenshots/logs.
+- **Test plugins safely**: Run stock FW 2.03 on PC to verify ARMv7 `.so` UI, menus, and hooks without hardware.
+- **Operate a virtual body**: Click, hold, or slide buttons, dials, zoom, power, and touchscreen in your browser.
+- **Keep state across reboots**: Deploy via native `preload` and retain settings after power cycles.
+- **Automate with existing tools**: Control the camera via `bin/sim-cam.py` (`camtool`-compatible) or HTTP APIs.
 
 > Faithful to Sony's firmware software stack and UI/input flow; physical CMOS imaging and real photo/video capture are stubbed ([details](docs/usage.md#5-hardware-fidelity-boundaries-what-is-real-vs-stubbed)).
 
