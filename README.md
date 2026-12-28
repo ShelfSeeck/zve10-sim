@@ -42,7 +42,7 @@ Run authentic Sony ZV-E10 (Mark I, FW 2.03) firmware inside QEMU with a real-tim
 > Supports Linux x86_64 and **Windows 10/11 (via WSL2)**. First-time setup requires building the upstream QEMU/kernel/firmware base once under `third_party/zve10-qemu/work/`. See [Setup & Build Guide](docs/setup.md).
 
 ```bash
-git clone --recursive <repo-url>
+git clone --recursive https://github.com/ShelfSeeck/zve10-sim.git
 cd zve10-sim
 make build sdcard
 python3 sim.py --lang cn --scene scenic --port 8750

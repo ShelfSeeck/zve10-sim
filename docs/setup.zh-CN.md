@@ -36,7 +36,7 @@ Sony ZV-E10 FW 2.03 采用 **ARMv7 软浮点（EABI5）与 GLIBC 2.11.2**。`c-h
 ### 第 1 步：克隆仓库与 Submodule
 
 ```bash
-git clone --recursive <repo-url>
+git clone --recursive https://github.com/ShelfSeeck/zve10-sim.git
 cd zve10-sim
 ```
 
@@ -123,7 +123,7 @@ wsl -l -v   # 确认 Ubuntu 的 VERSION 为 2
 
 ```bash
 mkdir -p ~/projects && cd ~/projects
-git clone --recursive <repo-url>
+git clone --recursive https://github.com/ShelfSeeck/zve10-sim.git
 cd zve10-sim
 ```
 

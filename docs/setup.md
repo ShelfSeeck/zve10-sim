@@ -36,7 +36,7 @@ Sony ZV-E10 FW 2.03 ships **ARMv7 soft-float (EABI5) with GLIBC 2.11.2**. All gu
 ### Step 1: Clone with Submodule
 
 ```bash
-git clone --recursive <repo-url>
+git clone --recursive https://github.com/ShelfSeeck/zve10-sim.git
 cd zve10-sim
 ```
 
@@ -123,7 +123,7 @@ Open the **Ubuntu (WSL2)** terminal and store the repository under your Linux ho
 
 ```bash
 mkdir -p ~/projects && cd ~/projects
-git clone --recursive <repo-url>
+git clone --recursive https://github.com/ShelfSeeck/zve10-sim.git
 cd zve10-sim
 ```
 
