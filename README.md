@@ -4,15 +4,22 @@ English | [简体中文](README.zh-CN.md)
 
 Run real Sony camera firmware in QEMU as an interactive virtual camera testbed—with a physical-body web console, persistent storage, and a `camtool`-compatible CLI across **8 Sony models** (`zve10`, `a7m3`, `a7c`, `a7m4`, `fx30`, `a7c2`, `a7cr`, `a7m5`).
 
+## Demo
+
+![Sony ZV-E10 virtual camera console demo](docs/assets/demo-console.gif)
+
+> Shown above: stock Sony ZV-E10 firmware running in the browser console. External `.so` plugins can be mounted on top of stock firmware at runtime via `--plugin` or the console's custom `.so` option.
+
 ## What You Can Do
 
 - **Test plugins safely**: Run stock firmware on PC to verify `.so` UI, menus, and hooks without hardware.
 - **Switch camera generations**: Support Gen1 Astra (ARMv7), Gen2 BIONZ XR (AArch64), and Gen3 BIONZ XR2 (AArch64) via detachable target packs in `targets/`.
 - **Operate a virtual body**: Click, hold, or slide buttons, dials, zoom, mode dial, power, and touchscreen in your browser.
+- **Tune software ISP & capture**: Adjust exposure, lens/zoom/defocus, flash strobe, WB, Creative Styles, `.cube` 3D LUTs, and capture EXIF JPEGs via the collapsible camera drawer.
 - **Keep state across reboots**: Deploy via native `preload` and retain `/setting`, `/log`, and virtual SD contents after power cycles.
 - **Automate with existing tools**: Control the camera via `bin/sim-cam.py` (`camtool`-compatible) or HTTP APIs.
 
-> Faithful to Sony's firmware software stack and UI/input flow; physical CMOS imaging and real photo/video capture are stubbed ([details](docs/usage.md#5-hardware-fidelity-boundaries-what-is-real-vs-stubbed)).
+> Faithful to Sony's firmware software stack and UI/input flow; physical CMOS imaging and real photo/video capture are software-simulated ([details](docs/usage.md#5-hardware-fidelity-boundaries-what-is-real-vs-stubbed)).
 
 ## Architecture
 
