@@ -76,6 +76,19 @@ static inline uint32_t sim_draw_elapsed_us(void)
     return sim_last_draw_us;
 }
 
+static void record_fatal(const char *name, uintptr_t value)
+{
+    if (__sync_fetch_and_add(&sim_transport_fd, 0) >= 0) {
+        sim_tline("SIM_FATAL pid=%d tid=%ld %s=%#lx\n",
+                  getpid(), sim_gettid(), name, (unsigned long)value);
+    }
+    char line[160];
+    int length = snprintf(line, sizeof line, "UI_OBSERVE pid=%d tid=%ld %s=%#lx\n",
+                          getpid(), sim_gettid(), name, (unsigned long)value);
+    if (length > 0 && length < (int)sizeof line)
+        (void)write(2, line, (size_t)length);
+}
+
 static void record(const char *name, uintptr_t value)
 {
     if (__sync_fetch_and_add(&sim_transport_fd, 0) >= 0) return;
@@ -210,13 +223,21 @@ static void software_range_clear(uint32_t *request)
     size_t span = ui_range_clear_span(request);
     struct surface_mapping dst;
     if (!span || map_surface(request[15], span, &dst)) {
-        record("GPE.clear.UNSUPPORTED", request[15]);
+        char dbg[192];
+        int dn = snprintf(dbg, sizeof dbg,
+                          "UI_OBSERVE GPE.clear p1=%#x p15=%#x p16=%#x p17=%#x p18=%#x diff=%u\n",
+                          request[1], request[15], request[16], request[17], request[18],
+                          request[16] - request[15]);
+        if (dn > 0 && dn < (int)sizeof dbg)
+            (void)write(2, dbg, (size_t)dn);
+        record_fatal("GPE.clear.UNSUPPORTED", request[15]);
         _exit(71);
     }
     int result = ui_range_clear(dst.pixels, span, request);
+    __sync_synchronize();
     int uerr = unmap_surface(&dst);
     if (uerr || result) {
-        record("GPE.clear.error", result ? (uintptr_t)result : (uintptr_t)errno);
+        record_fatal("GPE.clear.error", result ? (uintptr_t)result : (uintptr_t)errno);
         _exit(71);
     }
 }
@@ -232,11 +253,11 @@ static uintptr_t software_present(uintptr_t params, uintptr_t b, uintptr_t c, ui
     }
     struct surface_mapping src, dst;
     if (map_surface(ui_u32(p), span, &src)) {
-        record("GPE.present.source.error", errno);
+        record_fatal("GPE.present.source.error", errno);
         _exit(71);
     }
     if (map_surface(ui_u32(p + 4), span, &dst)) {
-        record("GPE.present.destination.error", errno);
+        record_fatal("GPE.present.destination.error", errno);
         unmap_surface(&src);
         _exit(71);
     }
@@ -246,7 +267,7 @@ static uintptr_t software_present(uintptr_t params, uintptr_t b, uintptr_t c, ui
     int unmap_error = unmap_surface(&dst);
     unmap_error |= unmap_surface(&src);
     if (result || unmap_error) {
-        record("GPE.present.copy.error", result ? (uintptr_t)result : (uintptr_t)errno);
+        record_fatal("GPE.present.copy.error", result ? (uintptr_t)result : (uintptr_t)errno);
         _exit(71);
     }
     present_completed_tid = sim_gettid();

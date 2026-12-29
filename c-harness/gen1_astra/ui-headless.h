@@ -41,7 +41,7 @@ static uintptr_t native_glyph_bitmaps[64];
 #if SIM_GEN1_HEADLESS_MGR_OFF != 0 && SIM_GEN1_HEADLESS_RETIRE_FN_OFF != 0
 static void headless_fail(const char *phase, uintptr_t detail)
 {
-    record(phase, detail);
+    record_fatal(phase, detail);
     _exit(71);
 }
 #endif

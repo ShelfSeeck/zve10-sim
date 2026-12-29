@@ -37,8 +37,8 @@ static inline uint32_t gemini_read32(uintptr_t p, unsigned offset)
 
 static __attribute__((noreturn)) void gemini_cpu_unsupported(const char *detail, uintptr_t value)
 {
-    record(detail, value);
-    record("GEMINI.cpu.UNSUPPORTED", value);
+    record_fatal(detail, value);
+    record_fatal("GEMINI.cpu.UNSUPPORTED", value);
     _exit(71);
 }
 
@@ -121,11 +121,6 @@ static int gemini_cpu_source_snapshot(uintptr_t texture, struct gemini_cpu_sourc
     if (!gemini_cpu_pointer(out->meta, sizeof out->metadata)) return -5;
     memcpy(out->metadata, (void *)out->meta, sizeof out->metadata);
     return 0;
-}
-
-static inline int gemini_cpu_integral(float n)
-{
-    return isfinite(n) && n >= -65536 && n <= 65536 && n == (int)n;
 }
 
 static uintptr_t gemini_cpu_draw(unsigned kind, uintptr_t r, uintptr_t s, uintptr_t m,
@@ -214,11 +209,12 @@ static uintptr_t gemini_cpu_draw(unsigned kind, uintptr_t r, uintptr_t s, uintpt
         if (src.filter && source.texture_fields[4] != 0x00030003)
             gemini_cpu_unsupported("GEMINI.cpu.source_wrap", source.texture_fields[4]);
         if (src.filter) { src.width = aw; src.height = ah; }
-        if (matrix[0] != 1 || matrix[5] != 1 || matrix[1] != 0 || matrix[4] != 0 ||
-            !gemini_cpu_integral(matrix[12]) || !gemini_cpu_integral(matrix[13]))
+        if (!isfinite(matrix[0]) || !isfinite(matrix[5]) || !isfinite(matrix[1]) ||
+            !isfinite(matrix[4]) || !isfinite(matrix[12]) || !isfinite(matrix[13]) ||
+            matrix[0] <= 0 || matrix[5] <= 0 || matrix[1] != 0 || matrix[4] != 0)
             gemini_cpu_unsupported("GEMINI.cpu.source_filter_transform", m);
         if (kind == 2) {
-            for (unsigned i = 0; i < 8; ++i) if (!gemini_cpu_integral(points[i]))
+            for (unsigned i = 0; i < 8; ++i) if (!isfinite(points[i]))
                 gemini_cpu_unsupported("GEMINI.cpu.source_filter_quad", second);
         }
     }

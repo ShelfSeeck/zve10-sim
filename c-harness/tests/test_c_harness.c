@@ -24,6 +24,7 @@
 #include "../../targets/a7m3/harness/model_profile.h"
 #include "../../targets/a7c/harness/model_profile.h"
 #include "../gen1_astra/ui-raster.h"
+#include "../gen1_astra/ui-gemini-raster.h"
 #include "../gen1_astra/ui-present.h"
 
 /* 3. Gen2 BIONZ XR bridge, agent, and preload */
@@ -805,6 +806,111 @@ static void test_gen1_cam_stack(void)
     puts("[PASS] gen1 sim_cam_stack.h (wire, keys, flash, zoom)");
 }
 
+static void test_gemini_subpixel_and_scale(void)
+{
+    unsigned char dst_buf[640u * 480u * 2u];
+    unsigned char src_buf[72u * 64u * 2u];
+    memset(dst_buf, 0, sizeof dst_buf);
+    memset(src_buf, 0, sizeof src_buf);
+
+    /* Fill 70x60 linear RGBA4444 texture with top row bright red, rest white */
+    uint16_t *s16 = (uint16_t *)src_buf;
+    for (unsigned y = 0; y < 60u; ++y) {
+        for (unsigned x = 0; x < 70u; ++x) {
+            s16[y * 72u + x] = (y == 0u) ? 0xF00Fu : 0xFFFFu;
+        }
+    }
+
+    struct ui_gemini_surface dst = {dst_buf, sizeof dst_buf, 640u, 480u, 1280u, 0u, UI_GEMINI_MORTON_BOTTOM_UP, 0u};
+    struct ui_gemini_surface src = {src_buf, sizeof src_buf, 72u, 64u, 144u, 0u, UI_GEMINI_LINEAR, 1u};
+    struct ui_gemini_state st = {0};
+    st.viewport.x = 0; st.viewport.y = 0; st.viewport.w = 640; st.viewport.h = 480;
+    st.blend_enabled = 0u; st.scissor_enabled = 0u; st.rgb_write = 1u; st.alpha_write = 1u;
+    const unsigned char white[4] = {255u, 255u, 255u, 255u};
+    const struct ui_gemini_rect sr = {0, 0, 70, 60};
+    const struct ui_gemini_rect dr = {0, 0, 70, 60};
+
+    /* 1. Subpixel translation with bilinear filtering (Stock ISO picker scroll case) */
+    float m_sub[16] = {1.0f,0,0,0, 0,1.0f,0,0, 0,0,1.0f,0, 21.0f,161.959f,0,1.0f};
+    assert(ui_gemini_rect(&dst, &src, &st, m_sub, white, &sr, &dr, UI_GEMINI_MULTIPLY) == 0);
+    size_t off_top = ui_gemini_offset(&dst, 25u, 162u);
+    uint16_t px_top = 0;
+    memcpy(&px_top, dst_buf + off_top, 2);
+    assert((px_top & 0xFu) == 0xFu && ((px_top >> 12) & 0xFu) == 0xFu);
+
+    /* Mid-pixel shift (y=161.5) blends row 0 (red) and row 1 (white) -> partial green nibble */
+    memset(dst_buf, 0, sizeof dst_buf);
+    float m_mid[16] = {1.0f,0,0,0, 0,1.0f,0,0, 0,0,1.0f,0, 21.0f,161.5f,0,1.0f};
+    assert(ui_gemini_rect(&dst, &src, &st, m_mid, white, &sr, &dr, UI_GEMINI_MULTIPLY) == 0);
+    memcpy(&px_top, dst_buf + off_top, 2);
+    assert((px_top & 0xFu) == 0xFu);           /* opaque alpha */
+    assert(((px_top >> 12) & 0xFu) == 0xFu);   /* full red */
+    assert(((px_top >> 8) & 0xFu) > 0u && ((px_top >> 8) & 0xFu) < 0xFu); /* blended green */
+
+    /* 2. Positive axis-aligned scaling with bilinear filtering */
+    memset(dst_buf, 0, sizeof dst_buf);
+    float m_scale[16] = {1.5f,0,0,0, 0,0.75f,0,0, 0,0,1.0f,0, 10.25f,20.5f,0,1.0f};
+    assert(ui_gemini_rect(&dst, &src, &st, m_scale, white, &sr, &dr, UI_GEMINI_MULTIPLY) == 0);
+    size_t off_mid = ui_gemini_offset(&dst, 60u, 45u);
+    uint16_t px_mid = 0;
+    memcpy(&px_mid, dst_buf + off_mid, 2);
+    assert(px_mid == 0xFFFFu);
+
+    /* 3. Subpixel quad coordinates */
+    float m_id[16] = {1.0f,0,0,0, 0,1.0f,0,0, 0,0,1.0f,0, 0,0,0,1.0f};
+    float pts[8] = {10.5f, 20.25f, 10.5f, 80.25f, 80.5f, 80.25f, 80.5f, 20.25f};
+    assert(ui_gemini_quad(&dst, &src, &st, m_id, white, &sr, pts, UI_GEMINI_MULTIPLY) == 0);
+
+    /* 4. Reject invalid negative scale / rotation */
+    float m_neg[16] = {-1.0f,0,0,0, 0,1.0f,0,0, 0,0,1.0f,0, 0,0,0,1.0f};
+    float m_rot[16] = {1.0f,0.5f,0,0, 0,1.0f,0,0, 0,0,1.0f,0, 0,0,0,1.0f};
+    assert(ui_gemini_rect(&dst, &src, &st, m_neg, white, &sr, &dr, UI_GEMINI_MULTIPLY) != 0);
+    assert(ui_gemini_rect(&dst, &src, &st, m_rot, white, &sr, &dr, UI_GEMINI_MULTIPLY) != 0);
+
+    puts("[PASS] gen1 ui-gemini-raster.h (subpixel, scale, quad, guards)");
+}
+
+static void test_gpe_range_clear(void)
+{
+    uint32_t rec[19];
+    memset(rec, 0, sizeof rec);
+    rec[1] = 3u;
+    rec[15] = 0x20000000u;
+    rec[16] = 0x20000000u + UI_PRESENT_BYTES;
+    rec[17] = 0u;
+    rec[18] = 0x0f100001u;
+    assert(ui_range_clear_span(rec) == UI_PRESENT_BYTES);
+
+    unsigned char buf[16384];
+    memset(buf, 0xAA, sizeof buf);
+    rec[15] = 0x20312200u;
+    rec[16] = 0x20312200u + sizeof buf;
+    assert(ui_range_clear_span(rec) == sizeof buf);
+    assert(ui_range_clear(buf, sizeof buf, rec) == 0);
+    assert(buf[0] == 0u && buf[sizeof buf - 1u] == 0u);
+
+    rec[17] = 0x12345678u;
+    assert(ui_range_clear(buf, sizeof buf, rec) == 0);
+    uint32_t w0 = 0u, wlast = 0u;
+    memcpy(&w0, buf, 4);
+    memcpy(&wlast, buf + sizeof buf - 4u, 4);
+    assert(w0 == 0x12345678u && wlast == 0x12345678u);
+
+    /* Reject malformed/out-of-bounds records */
+    uint32_t bad[19];
+    memcpy(bad, rec, sizeof bad); bad[1] = 2u; assert(ui_range_clear_span(bad) == 0u);
+    memcpy(bad, rec, sizeof bad); bad[18] = 0u; assert(ui_range_clear_span(bad) == 0u);
+    memcpy(bad, rec, sizeof bad); bad[15] = 0x20312204u; assert(ui_range_clear_span(bad) == 0u);
+    memcpy(bad, rec, sizeof bad); bad[16] = 0x20316204u; assert(ui_range_clear_span(bad) == 0u);
+    memcpy(bad, rec, sizeof bad); bad[15] = 0x1fffff00u; assert(ui_range_clear_span(bad) == 0u);
+    memcpy(bad, rec, sizeof bad); bad[16] = 0x28000008u; assert(ui_range_clear_span(bad) == 0u);
+    memcpy(bad, rec, sizeof bad); bad[16] = bad[15]; assert(ui_range_clear_span(bad) == 0u);
+    memcpy(bad, rec, sizeof bad); bad[16] = bad[15] + UI_RANGE_CLEAR_MAX_BYTES + 8u;
+    assert(ui_range_clear_span(bad) == 0u);
+
+    puts("[PASS] gen1 ui-present.h (general GPE range clear & guards)");
+}
+
 int main(void)
 {
     test_frame_dec();
@@ -814,6 +920,8 @@ int main(void)
     test_gen2_bridge_and_agent();
     test_gen3_bridge_and_agent();
     test_gen1_cam_stack();
+    test_gemini_subpixel_and_scale();
+    test_gpe_range_clear();
     puts("TEST_C_HARNESS_PASS");
     return 0;
 }

@@ -71,22 +71,36 @@ static inline int ui_present_copy(unsigned char *dst, size_t ds,
     return 0;
 }
 
+#define UI_RANGE_CLEAR_MAX_BYTES (16u * 1024u * 1024u)
+
 static inline size_t ui_range_clear_span(const void *record)
 {
     uint32_t p[19];
     if (!record) return 0;
     memcpy(p, record, sizeof p);
-    if (p[1] != 3 || p[17] || p[18] != 0x0f100001 || (p[15] & 7) || (p[16] & 7) ||
+    if (p[1] != 3u || p[18] != 0x0f100001u || (p[15] & 7u) || (p[16] & 7u) ||
         p[15] < SIM_GEN1_SURFACE_PHYS_START || p[16] > SIM_GEN1_SURFACE_PHYS_END ||
-        p[16] <= p[15] || p[16] - p[15] != UI_PRESENT_BYTES) return 0;
-    return UI_PRESENT_BYTES;
+        p[16] <= p[15]) return 0;
+    size_t span = (size_t)(p[16] - p[15]);
+    if (span > UI_RANGE_CLEAR_MAX_BYTES) return 0;
+    return span;
 }
 
 static inline int ui_range_clear(unsigned char *dst, size_t ds, const void *record)
 {
     size_t span = ui_range_clear_span(record);
     if (!span || !dst || ds < span) return -5;
-    memset(dst, 0, span);
+    uint32_t pat = 0u;
+    memcpy(&pat, (const unsigned char *)record + 17u * 4u, 4);
+    if (pat == 0u) {
+        memset(dst, 0, span);
+    } else if (((uintptr_t)dst & 3u) == 0u) {
+        uint32_t *d32 = (uint32_t *)dst;
+        size_t words = span / 4u;
+        for (size_t i = 0; i < words; ++i) d32[i] = pat;
+    } else {
+        for (size_t off = 0; off < span; off += 4u) memcpy(dst + off, &pat, 4);
+    }
     return 0;
 }
 
