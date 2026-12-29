@@ -601,6 +601,75 @@ class FacadeAndHttpTests(unittest.TestCase):
         facade.reload(BootOptions(profile_id="stock"), expected_op_seq=stale_op_seq)
         self.assertEqual(launched, [])
 
+    def test_retry_launch_skips_persist_sync(self) -> None:
+        facade = SimFacade([ProfileConfig(id="stock", label="原厂")], BootOptions())
+        seen_sync: list[bool] = []
+        facade._stop_qemu = lambda sync_persist=True: seen_sync.append(sync_persist)  # type: ignore[method-assign]
+        facade._refresh_preflight = lambda: PreflightResult(ok=True, target_id="zve10")  # type: ignore[method-assign]
+        facade.adapter.build_qemu_command = lambda *a, **kw: ["true"]  # type: ignore[method-assign]
+        facade._qemu.start = lambda *a, **kw: None  # type: ignore[method-assign]
+        facade.adapter.on_qemu_started = lambda *a, **kw: None  # type: ignore[method-assign]
+        facade._serial.attach = lambda *a, **kw: None  # type: ignore[method-assign]
+        facade._gen = 3
+        facade.powered = True
+        facade._stop_all = False
+        facade._retry_launch(3, Path("/tmp/fake.cpio"))
+        self.assertEqual(seen_sync, [False])
+
+    def test_http_send_bytes_ignores_broken_pipe(self) -> None:
+        facade = SimFacade([ProfileConfig(id="stock", label="原厂")], BootOptions())
+        handler_cls = make_handler(facade)
+        h = handler_cls.__new__(handler_cls)
+        h.send_response = lambda code: None  # type: ignore[method-assign]
+        h.send_header = lambda k, v: None  # type: ignore[method-assign]
+        h.end_headers = lambda: None  # type: ignore[method-assign]
+
+        class _BrokenWfile:
+            def write(self, data: bytes) -> None:
+                del data
+                raise BrokenPipeError(errno.EPIPE, "Broken pipe")
+            def flush(self) -> None:
+                pass
+
+        h.wfile = _BrokenWfile()  # type: ignore[assignment]
+        h._send_bytes(200, "application/json", b"{}")
+
+    def test_fs_overlay_symlinks_replace_and_prune_empty_dirs(self) -> None:
+        from scripts.stage_initramfs import _apply_fs_overlay, _cleanup_previous_fs_overlay
+
+        with tempfile.TemporaryDirectory(prefix="zve10_ov_test_") as td:
+            root = Path(td)
+            base = root / "base"
+            initramfs = root / "initramfs"
+            overlay = root / "overlay"
+            manifest = root / ".fs_overlay_manifest.json"
+            (base / "etc").mkdir(parents=True)
+            (base / "etc" / "keep.conf").write_text("orig\n", encoding="utf-8")
+            shutil.copytree(base, initramfs)
+
+            (overlay / "etc").mkdir(parents=True)
+            (overlay / "etc" / "keep.conf").write_text("patched\n", encoding="utf-8")
+            (overlay / "setting" / "pkg").mkdir(parents=True)
+            (overlay / "setting" / "pkg" / "mod.so").write_bytes(b"ELF")
+            (overlay / "setting" / "pkg" / "link.so").symlink_to("mod.so")
+            (overlay / "setting" / "pkg" / "dangling").symlink_to("/nonexistent/target")
+
+            _apply_fs_overlay(initramfs, overlay, manifest)
+            self.assertEqual((initramfs / "etc" / "keep.conf").read_text(encoding="utf-8"), "patched\n")
+            self.assertTrue((initramfs / "setting" / "pkg" / "link.so").is_symlink())
+            self.assertEqual(str((initramfs / "setting" / "pkg" / "dangling").readlink()), "/nonexistent/target")
+
+            # Re-applying replaces existing symlink/file cleanly
+            _apply_fs_overlay(initramfs, overlay, manifest)
+            self.assertTrue((initramfs / "setting" / "pkg" / "link.so").is_symlink())
+
+            # Cleanup restores base file and prunes overlay-only empty dirs
+            _cleanup_previous_fs_overlay(initramfs, base, manifest)
+            self.assertEqual((initramfs / "etc" / "keep.conf").read_text(encoding="utf-8"), "orig\n")
+            self.assertFalse((initramfs / "setting").exists())
+            self.assertTrue((initramfs / "etc").is_dir())
+            self.assertFalse(manifest.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

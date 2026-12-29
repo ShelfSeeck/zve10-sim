@@ -49,6 +49,7 @@ def _cleanup_previous_fs_overlay(initramfs: Path, base_initramfs: Path, fs_manif
         files = json.loads(fs_manifest.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         files = []
+    pruned_dirs: set[Path] = set()
     for rel in files:
         p = initramfs / rel
         base_p = base_initramfs / rel
@@ -62,6 +63,17 @@ def _cleanup_previous_fs_overlay(initramfs: Path, base_initramfs: Path, fs_manif
                 p.unlink()
             except OSError:
                 pass
+            cur = p.parent
+            while cur != initramfs and initramfs in cur.parents:
+                pruned_dirs.add(cur)
+                cur = cur.parent
+    for d in sorted(pruned_dirs, key=lambda path: len(path.parts), reverse=True):
+        rel_d = d.relative_to(initramfs)
+        if not (base_initramfs / rel_d).exists():
+            try:
+                d.rmdir()
+            except OSError:
+                pass
     try:
         fs_manifest.unlink()
     except OSError:
@@ -71,12 +83,14 @@ def _cleanup_previous_fs_overlay(initramfs: Path, base_initramfs: Path, fs_manif
 def _apply_fs_overlay(initramfs: Path, overlay_dir: Path, fs_manifest: Path) -> None:
     written: list[str] = []
     for src in overlay_dir.rglob("*"):
-        if src.is_dir():
+        if src.is_dir() and not src.is_symlink():
             continue
         rel = src.relative_to(overlay_dir)
         dst = initramfs / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, dst)
+        if dst.is_symlink() or dst.is_file():
+            dst.unlink()
+        shutil.copy2(src, dst, follow_symlinks=False)
         written.append(str(rel))
     fs_manifest.parent.mkdir(parents=True, exist_ok=True)
     fs_manifest.write_text(json.dumps(written), encoding="utf-8")

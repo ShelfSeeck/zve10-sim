@@ -102,6 +102,7 @@ static void *sim_transport_main(void *unused)
         t.cc[6] = 1;
         (void)sim_tioctl(fd, 0x5402u, &t);
     }
+    (void)sim_tioctl(fd, 0x540Bu, (void *)0); /* TCFLSH / TCIFLUSH: drop stale pre-boot RX bytes */
     __sync_lock_test_and_set(&sim_transport_fd, fd);
     sim_tline("\nSIM_HARNESS_READY\n");
     sim_emit_fb_layout_if_needed();
@@ -120,6 +121,7 @@ static void *sim_transport_main(void *unused)
             sim_tline("SIM_TRANSPORT_EXIT rc=%d errno=%d\n", trc, errno);
             break;
         }
+        if (!line[0]) continue;
         if (!strcmp(line, "STOP")) {
             sim_tline("SIM_STOPPED\n");
             break;

@@ -47,16 +47,19 @@ def make_handler(facade: SimFacade) -> type[BaseHTTPRequestHandler]:
             body: bytes,
             extra_headers: dict[str, str] | None = None,
         ) -> None:
-            self.send_response(code)
-            self.send_header("Content-Type", ctype)
-            if extra_headers:
-                for k, v in extra_headers.items():
-                    self.send_header(k, v)
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Connection", "close")
-            self.end_headers()
-            self.wfile.write(body)
-            self.wfile.flush()
+            try:
+                self.send_response(code)
+                self.send_header("Content-Type", ctype)
+                if extra_headers:
+                    for k, v in extra_headers.items():
+                        self.send_header(k, v)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(body)
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                return
 
         def _send_json(self, code: int, obj: Any) -> None:
             self._send_bytes(code, "application/json", json.dumps(obj).encode("utf-8"))

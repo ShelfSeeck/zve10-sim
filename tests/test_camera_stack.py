@@ -451,12 +451,15 @@ class CameraHttpAndSerialTests(unittest.TestCase):
                 time.sleep(0.02)
             self.assertGreaterEqual(facade._pipeline.frame_seq, seq_before_cap + 3)
 
-            # Verify _on_serial_connect and _on_harness_ready push full CAM_SET to guest
+            # Verify _on_serial_connect does NOT prematurely emit CAM_SET before harness ready,
+            # while SIM_HARNESS_READY (Gen1) and SIM_HARNESS_READY gen2/gen3 do push CAM_SET.
             sent_cmds.clear()
             facade._on_serial_connect(Path("/tmp/fake.sock"))
+            self.assertEqual(sent_cmds, [])
+            facade._serial.dispatch_line("SIM_HARNESS_READY", 1)
             self.assertTrue(any(c.startswith("CAM_SET ") and "exp_mode=" in c and "focal_x10=" in c for c in sent_cmds))
             sent_cmds.clear()
-            facade._on_harness_ready("SIM_HARNESS_READY", 1)
+            facade._serial.dispatch_line("SIM_HARNESS_READY gen2", 1)
             self.assertTrue(any(c.startswith("CAM_SET ") and "exp_mode=" in c for c in sent_cmds))
 
             # Serial guest -> host SIM_CAM_STATE & SIM_CAM_EVENT handlers

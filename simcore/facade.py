@@ -237,7 +237,7 @@ class SimFacade:
         self._serial.register_prefix("UI_FRAME ", self._on_ui_frame)
         self._serial.register_prefix("UI_FB_PAGE {", self._on_ui_fb_page)
         self._serial.register_exact("UI_FB_LAYOUT_DONE", self._on_ui_fb_layout_done)
-        self._serial.register_exact("SIM_HARNESS_READY", self._on_harness_ready)
+        self._serial.register_prefix("SIM_HARNESS_READY", self._on_harness_ready)
         self._serial.register_prefix("SIM_SHOOT_OPENED", self._on_shoot_opened)
         self._serial.register_prefix("SIM_LOG_STATUS ", self._on_log_status)
         self._serial.register_prefix("SIM_PLUGIN_LOG: ", self._on_plugin_log)
@@ -427,7 +427,7 @@ class SimFacade:
         with self._lifecycle_lock:
             if self._stop_all or expected_gen != self._gen or not self.powered:
                 return
-            self._launch_qemu(cpio)
+            self._launch_qemu(cpio, sync_persist=False)
 
     def _sync_camera_to_guest(self) -> None:
         if self.powered and not self.faulted and self._serial.is_connected():
@@ -437,7 +437,6 @@ class SimFacade:
 
     def _on_serial_connect(self, sock_path: Path) -> None:
         self.harness_log.append(f"[sim] serial connected: {sock_path}")
-        self._sync_camera_to_guest()
 
     def _on_serial_error(self, msg: str) -> None:
         self.harness_log.append(f"[sim] {msg}")
@@ -525,7 +524,12 @@ class SimFacade:
             self._qemu.stop()
             self.adapter.on_qemu_stopped()
 
-    def _launch_qemu(self, cpio_path: Path | None, boot_artifacts: dict[str, Any] | None = None) -> None:
+    def _launch_qemu(
+        self,
+        cpio_path: Path | None,
+        boot_artifacts: dict[str, Any] | None = None,
+        sync_persist: bool = True,
+    ) -> None:
         with self._lifecycle_lock:
             pf = self._refresh_preflight()
             if not pf.ok:
@@ -534,7 +538,7 @@ class SimFacade:
                     self.booting = False
                 self.harness_log.append(f"[sim] cannot launch {self.model_id}: preflight failed ({pf.error})")
                 return
-            self._stop_qemu(sync_persist=True)
+            self._stop_qemu(sync_persist=sync_persist)
             self._reset_runtime_state(clear_logs=False)
             with self._lock:
                 gen = self._gen
