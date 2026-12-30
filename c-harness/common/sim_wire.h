@@ -40,14 +40,18 @@ struct sim_line_reader {
 #define SIM_READLINE_EOF     -1
 
 /* Shared virtual camera stack wire commands and response/event formats. */
-#define SIM_WIRE_CMD_CAM_SET   "CAM_SET "
-#define SIM_WIRE_CMD_CAM_FLASH "CAM_FLASH "
-#define SIM_WIRE_CMD_CAM_QUERY "CAM_QUERY"
+#define SIM_WIRE_CMD_CAM_SET       "CAM_SET "
+#define SIM_WIRE_CMD_CAM_FLASH     "CAM_FLASH "
+#define SIM_WIRE_CMD_CAM_QUERY     "CAM_QUERY"
+#define SIM_WIRE_CMD_CAM_SHOT_SYNC "CAM_SHOT_SYNC "
+#define SIM_WIRE_CMD_SD_RESCAN     "SD_RESCAN"
 
 #define SIM_WIRE_FMT_CAM_STATE \
     "SIM_CAM_STATE exp_mode=%d iso=%d shutter_num=%d shutter_den=%d aperture_x10=%d ev_x10=%d " \
     "wb_mode=%d wb_kelvin=%d wb_ab=%d wb_gm=%d style=%d pp=%d " \
-    "flash_mode=%d flash_comp_x10=%d flash_ready=%d focal_x10=%d focus_mode=%d focus_dist_cm=%d\n"
+    "flash_mode=%d flash_comp_x10=%d flash_ready=%d focal_x10=%d focus_mode=%d focus_dist_cm=%d " \
+    "metering=%d af_area=%d drive=%d dro=%d silent=%d ss_still=%d ss_movie=%d audio_lvl=%d " \
+    "aspect=%d wb_fw=%d cs=%d touch_x=%d touch_y=%d cleaning=%d\n"
 #define SIM_WIRE_FMT_CAM_EV_AF_LOCK \
     "SIM_CAM_EVENT af_lock locked=%d focus_dist_cm=%d\n"
 #define SIM_WIRE_FMT_CAM_EV_CAPTURE \
@@ -56,6 +60,16 @@ struct sim_line_reader {
     "SIM_CAM_EVENT zoom focal_x10=%d\n"
 #define SIM_WIRE_FMT_CAM_EV_FLASH \
     "SIM_CAM_EVENT flash fired=%d\n"
+#define SIM_WIRE_FMT_CAM_EV_CLEANING \
+    "SIM_CAM_EVENT cleaning %s\n"
+#define SIM_WIRE_FMT_PB_EVENT \
+    "SIM_PB_EVENT %s idx=%d total=%d path=%s\n"
+#define SIM_WIRE_FMT_PB_EVENT_CLOSE \
+    "SIM_PB_EVENT close\n"
+#define SIM_WIRE_FMT_SD_EVENT \
+    "SIM_SD_EVENT remove %s\n"
+#define SIM_WIRE_FMT_SD_EVENT_FORMAT \
+    "SIM_SD_EVENT format\n"
 
 /* Parse next whitespace-separated "key=value" token from *cursor.
  * Returns 1 on valid k=v, 0 on end-of-string, -1 on malformed/overlong token. */

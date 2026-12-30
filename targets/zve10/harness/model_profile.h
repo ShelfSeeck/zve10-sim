@@ -62,7 +62,7 @@
 #define SIM_ZVE10_GEMINI_TEX_VPTR        0x13bf150u
 #define SIM_ZVE10_GEMINI_BMP_VPTR        0x13ba5a0u
 #define SIM_ZVE10_GEMINI_STATE_VPTR      0x13bf2e0u
-#define SIM_ZVE10_GEMINI_FINISH_FN       0x7c0d31u
+#define SIM_ZVE10_GEMINI_FINISH_FN       0u
 #define SIM_ZVE10_GEMINI_LOCK_FN         0x69b901u
 #define SIM_ZVE10_GEMINI_UNLOCK_FN       0x69b29du
 

@@ -35,12 +35,23 @@ static inline uint32_t gemini_read32(uintptr_t p, unsigned offset)
     return value;
 }
 
+static void gemini_cpu_skip(const char *detail, uintptr_t value)
+{
+    static uint32_t skip_count = 0u;
+    uint32_t n = __sync_add_and_fetch(&skip_count, 1u);
+    if (n <= 16u || (n & (n - 1u)) == 0u) {
+        record(detail, value);
+    }
+}
+
+#if defined(SIM_GEN1_SLOW_CLEAR) && SIM_GEN1_SLOW_CLEAR != 0
 static __attribute__((noreturn)) void gemini_cpu_unsupported(const char *detail, uintptr_t value)
 {
     record_fatal(detail, value);
     record_fatal("GEMINI.cpu.UNSUPPORTED", value);
     _exit(71);
 }
+#endif
 
 static inline int gemini_cpu_pointer(uintptr_t p, size_t span)
 {
@@ -126,15 +137,21 @@ static int gemini_cpu_source_snapshot(uintptr_t texture, struct gemini_cpu_sourc
 static uintptr_t gemini_cpu_draw(unsigned kind, uintptr_t r, uintptr_t s, uintptr_t m,
                                  uintptr_t rgba, uintptr_t first, uintptr_t second)
 {
-    if (!object_base || !gemini_cpu_pointer(s, 0x174) || !gemini_cpu_empty(r))
-        gemini_cpu_unsupported("GEMINI.cpu.context_or_batch", s);
+    if (!object_base || !gemini_cpu_pointer(s, 0x174) || !gemini_cpu_empty(r)) {
+        gemini_cpu_skip("GEMINI.cpu.context_or_batch", s);
+        return 1;
+    }
 #if SIM_GEN1_GEMINI_STATE_VPTR != 0
-    if (gemini_read32(s, 0) != object_base + SIM_GEN1_GEMINI_STATE_VPTR)
-        gemini_cpu_unsupported("GEMINI.cpu.context_or_batch", s);
+    if (gemini_read32(s, 0) != object_base + SIM_GEN1_GEMINI_STATE_VPTR) {
+        gemini_cpu_skip("GEMINI.cpu.context_or_batch", s);
+        return 1;
+    }
 #endif
     if (!gemini_cpu_pointer(m, 0x38) || !gemini_cpu_pointer(rgba, 4) ||
-        !gemini_cpu_pointer(first, 8) || (kind && !gemini_cpu_pointer(second, kind == 2 ? 32 : 8)))
-        gemini_cpu_unsupported("GEMINI.cpu.arguments", first);
+        !gemini_cpu_pointer(first, 8) || (kind && !gemini_cpu_pointer(second, kind == 2 ? 32 : 8))) {
+        gemini_cpu_skip("GEMINI.cpu.arguments", first);
+        return 1;
+    }
 
     float matrix[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
     static const unsigned fields[] = {0, 1, 4, 5, 12, 13};
@@ -161,36 +178,53 @@ static uintptr_t gemini_cpu_draw(unsigned kind, uintptr_t r, uintptr_t s, uintpt
     state.alpha_write = gemini_read32(s, 0x5c);
 
     uintptr_t target[6];
-    if (!gemini_cpu_current(s) || gemini_cpu_target(s, target))
-        gemini_cpu_unsupported("GEMINI.cpu.current_or_default_target", s);
+    if (!gemini_cpu_current(s) || gemini_cpu_target(s, target)) {
+        gemini_cpu_skip("GEMINI.cpu.current_or_default_target", s);
+        return 1;
+    }
 
     struct gemini_cpu_source source = {0};
     struct ui_gemini_surface src = {0};
     unsigned mode = UI_GEMINI_TEXTURE;
     if (kind) {
-        if (gemini_cpu_source_snapshot(gemini_read32(s, 0xb8), &source))
-            gemini_cpu_unsupported("GEMINI.cpu.source_identity", gemini_read32(s, 0xb8));
+        if (gemini_cpu_source_snapshot(gemini_read32(s, 0xb8), &source)) {
+            gemini_cpu_skip("GEMINI.cpu.source_identity", gemini_read32(s, 0xb8));
+            return 1;
+        }
         const unsigned char *meta = (void *)source.metadata;
         unsigned format = ui_u32(meta + 0x1c), sorting = ui_u32(meta + 0x2c);
-        if (sorting > 1) gemini_cpu_unsupported("GEMINI.cpu.source_sorting", sorting);
-        if (ui_u32(meta + 0x30)) gemini_cpu_unsupported("GEMINI.cpu.source_start", ui_u32(meta + 0x30));
-        if (ui_u32(meta + 4) || ui_u32(meta + 0x14))
-            gemini_cpu_unsupported("GEMINI.cpu.source_origin", source.meta);
+        if (sorting > 1) {
+            gemini_cpu_skip("GEMINI.cpu.source_sorting", sorting);
+            return 1;
+        }
+        if (ui_u32(meta + 0x30)) {
+            gemini_cpu_skip("GEMINI.cpu.source_start", ui_u32(meta + 0x30));
+            return 1;
+        }
+        if (ui_u32(meta + 4) || ui_u32(meta + 0x14)) {
+            gemini_cpu_skip("GEMINI.cpu.source_origin", source.meta);
+            return 1;
+        }
         unsigned aw = ui_u16(meta + 0x18), ah = ui_u16(meta + 0x1a);
         src.width = ui_u16(meta + 8); src.height = ui_u16(meta + 10);
         if (format == 1 && source.texture_fields[2] == 7 &&
             (source.texture_fields[1] == 0x302 || source.texture_fields[1] == 7)) {
-            if (sorting && (source.texture_fields[1] != 0x302 || !source.texture_fields[6]))
-                gemini_cpu_unsupported("GEMINI.cpu.source_sorting", sorting);
+            if (sorting && (source.texture_fields[1] != 0x302 || !source.texture_fields[6])) {
+                gemini_cpu_skip("GEMINI.cpu.source_sorting", sorting);
+                return 1;
+            }
             src.format = 0; src.stride = aw * 2; mode = UI_GEMINI_MULTIPLY;
             src.layout = sorting ? UI_GEMINI_MORTON_TOP_DOWN : UI_GEMINI_LINEAR;
         } else if (format == 4 && (source.texture_fields[1] == 8 || source.texture_fields[1] == 0x304) && source.texture_fields[2] == 8) {
-            if (sorting && (source.texture_fields[1] != 0x304 || !source.texture_fields[6]))
-                gemini_cpu_unsupported("GEMINI.cpu.source_sorting", sorting);
+            if (sorting && (source.texture_fields[1] != 0x304 || !source.texture_fields[6])) {
+                gemini_cpu_skip("GEMINI.cpu.source_sorting", sorting);
+                return 1;
+            }
             src.format = 3; src.stride = aw; mode = UI_GEMINI_ALPHA_MASK;
             src.layout = sorting ? UI_GEMINI_MORTON_TOP_DOWN : UI_GEMINI_LINEAR;
         } else {
-            gemini_cpu_unsupported("GEMINI.cpu.source_format", format);
+            gemini_cpu_skip("GEMINI.cpu.source_format", format);
+            return 1;
         }
         src.capacity = (size_t)src.stride * ah;
         src.pixels = (void *)(uintptr_t)source.bitmap_fields[2];
@@ -200,22 +234,34 @@ static uintptr_t gemini_cpu_draw(unsigned kind, uintptr_t r, uintptr_t s, uintpt
             !gemini_cpu_pointer((uintptr_t)src.pixels, src.capacity) ||
             physical < SIM_GEN1_SURFACE_PHYS_START ||
             physical > SIM_GEN1_SURFACE_PHYS_END - src.capacity ||
-            ((uint64_t)physical + src.capacity > target[5] && target[5] + 640u * 480 * 2 > physical))
-            gemini_cpu_unsupported("GEMINI.cpu.source_span_or_alias", physical);
+            ((uint64_t)physical + src.capacity > target[5] && target[5] + 640u * 480 * 2 > physical)) {
+            gemini_cpu_skip("GEMINI.cpu.source_span_or_alias", physical);
+            return 1;
+        }
         unsigned min_filter = source.texture_fields[3] & 255, mag_filter = source.texture_fields[3] >> 16;
-        if (min_filter > 1 || mag_filter > 1 || min_filter != mag_filter)
-            gemini_cpu_unsupported("GEMINI.cpu.source_filter", source.texture_fields[3]);
+        if (min_filter > 1 || mag_filter > 1 || min_filter != mag_filter) {
+            gemini_cpu_skip("GEMINI.cpu.source_filter", source.texture_fields[3]);
+            return 1;
+        }
         src.filter = min_filter;
-        if (src.filter && source.texture_fields[4] != 0x00030003)
-            gemini_cpu_unsupported("GEMINI.cpu.source_wrap", source.texture_fields[4]);
+        if (src.filter && source.texture_fields[4] != 0x00030003) {
+            gemini_cpu_skip("GEMINI.cpu.source_wrap", source.texture_fields[4]);
+            return 1;
+        }
         if (src.filter) { src.width = aw; src.height = ah; }
         if (!isfinite(matrix[0]) || !isfinite(matrix[5]) || !isfinite(matrix[1]) ||
             !isfinite(matrix[4]) || !isfinite(matrix[12]) || !isfinite(matrix[13]) ||
-            matrix[0] <= 0 || matrix[5] <= 0 || matrix[1] != 0 || matrix[4] != 0)
-            gemini_cpu_unsupported("GEMINI.cpu.source_filter_transform", m);
+            matrix[0] <= 0 || matrix[5] <= 0 || matrix[1] != 0 || matrix[4] != 0) {
+            gemini_cpu_skip("GEMINI.cpu.source_filter_transform", m);
+            return 1;
+        }
         if (kind == 2) {
-            for (unsigned i = 0; i < 8; ++i) if (!isfinite(points[i]))
-                gemini_cpu_unsupported("GEMINI.cpu.source_filter_quad", second);
+            for (unsigned i = 0; i < 8; ++i) {
+                if (!isfinite(points[i])) {
+                    gemini_cpu_skip("GEMINI.cpu.source_filter_quad", second);
+                    return 1;
+                }
+            }
         }
     }
 
@@ -256,7 +302,7 @@ done:
     if (mapped) {
         unmap_surface(&mapping);
     }
-    if (result) gemini_cpu_unsupported(error, (uintptr_t)result);
+    if (result) gemini_cpu_skip(error, (uintptr_t)result);
     return 1;
 }
 
@@ -275,6 +321,7 @@ static uintptr_t software_gemini_quad(uintptr_t r, uintptr_t s, uintptr_t m, uin
 static uintptr_t software_gemini_line(uintptr_t r, uintptr_t s, uintptr_t m, uintptr_t c, uintptr_t first, uintptr_t second)
 {
     (void)r; (void)m; (void)c; (void)first; (void)second;
-    gemini_cpu_unsupported("GEMINI.cpu.line", s);
+    gemini_cpu_skip("GEMINI.cpu.line.skipped", s);
+    return 1;
 }
 #endif

@@ -6,6 +6,7 @@ import {
   MultiPositionSwitch,
   RockerSwitch,
   RotaryDial,
+  ShutterSwitch,
   SlideToggle,
 } from './hardware_controls.js';
 
@@ -84,12 +85,25 @@ export function normalizeTargetSchema(raw = {}) {
       : [640, 480],
   };
 
+  const displayRaw = raw?.display && typeof raw.display === 'object' ? raw.display : {};
+  const touchWidth = Number(displayRaw.touch_width) > 0
+    ? Number(displayRaw.touch_width)
+    : (Number(lcd.resolution[0]) || 640);
+  const touchHeight = Number(displayRaw.touch_height) > 0
+    ? Number(displayRaw.touch_height)
+    : (Number(lcd.resolution[1]) || 480);
+
   return {
     id: String(raw?.id || raw?.model || 'zve10'),
     name: String(raw?.name || raw?.display_name || raw?.id || 'Sony Camera'),
     soc: String(raw?.soc || ''),
     generation: String(raw?.generation || ''),
     firmware: String(raw?.firmware || raw?.fw_version || ''),
+    display: {
+      ...displayRaw,
+      touch_width: touchWidth,
+      touch_height: touchHeight,
+    },
     capabilities: {
       mode_dial: Boolean(capabilities.mode_dial),
       sd_hotplug: Boolean(capabilities.sd_hotplug),
@@ -127,6 +141,9 @@ function applyRectStyle(node, rect) {
 
 function setStageBackdrop(stageEl, photoUrl, svgMarkup, altText, size, doc) {
   if (!stageEl) return;
+  if (Array.isArray(size) && size.length === 2 && size[0] > 0 && size[1] > 0 && stageEl.style) {
+    stageEl.style.aspectRatio = `${size[0]} / ${size[1]}`;
+  }
   const oldMedia = [...(stageEl.children || [])].filter(
     (ch) => ch.classList?.contains('camera-photo') || ch.classList?.contains('camera-svg'),
   );
@@ -168,6 +185,14 @@ export function updateCapabilityStrip(schema, doc = globalThis.document) {
   toggleNodes('[data-cap="custom_cmos"]', Boolean(caps.custom_cmos));
   toggleNodes('[data-cap="mode_dial"]', Boolean(caps.mode_dial));
 
+  if (Array.isArray(caps.langs) && caps.langs.length > 0) {
+    for (const btn of doc.querySelectorAll('[data-lang]')) {
+      const supported = caps.langs.includes(btn.dataset?.lang);
+      btn.hidden = !supported;
+      btn.disabled = !supported;
+    }
+  }
+
   const extraDialsEl = doc.querySelector('#extra-dials-group');
   if (extraDialsEl) {
     extraDialsEl.replaceChildren?.();
@@ -198,6 +223,7 @@ export class BodyRenderer {
     win = globalThis.window,
     transport,
     actions = {},
+    attachWindowGuards = true,
   }) {
     this._topStage = topStage;
     this._rearStage = rearStage;
@@ -206,11 +232,18 @@ export class BodyRenderer {
     this._win = win;
     this._transport = transport;
     this._actions = actions;
+    this._attachWindowGuards = attachWindowGuards;
     this._abortController = null;
     this._controller = null;
     this._schema = null;
     this._mountedNodes = [];
     this._controlsById = new Map();
+    this._modeDials = [];
+    this._shootSwitches = [];
+  }
+
+  resetControls() {
+    return this._controller?.resetAll?.({ releaseTransport: false }) || Promise.resolve();
   }
 
   getSchema() {
@@ -223,6 +256,15 @@ export class BodyRenderer {
 
   getControl(id) {
     return this._controlsById.get(id) || null;
+  }
+
+  syncState({ still_movie_sq: stillMovieSq, mode_dial: modeDial } = {}) {
+    if (stillMovieSq !== undefined && stillMovieSq !== null) {
+      for (const sw of this._shootSwitches) sw.setValue(stillMovieSq, false);
+    }
+    if (modeDial !== undefined && modeDial !== null) {
+      for (const dial of this._modeDials) dial.setValue(modeDial, false);
+    }
   }
 
   dispose() {
@@ -239,6 +281,8 @@ export class BodyRenderer {
     }
     this._mountedNodes = [];
     this._controlsById.clear();
+    this._modeDials = [];
+    this._shootSwitches = [];
   }
 
   render(rawSchema) {
@@ -249,7 +293,7 @@ export class BodyRenderer {
     this._abortController = new AbortController();
     const { signal } = this._abortController;
     this._controller = new HardwareInputController(this._transport);
-    if (this._win && this._doc) {
+    if (this._attachWindowGuards && this._win && this._doc) {
       this._controller.attachWindowGuards(this._win, this._doc, signal);
     }
 
@@ -279,8 +323,9 @@ export class BodyRenderer {
     // Mount hotspots
     const shortcutHoldMap = new Map();
     const shortcutDialMap = new Map();
+    const delegatedWheelDials = [];
     let shutterCtrlSpec = null;
-    let shutterBtnEl = null;
+    let shutterInstance = null;
 
     const mountList = [
       { stage: this._topStage, list: schema.body.top_controls },
@@ -301,7 +346,16 @@ export class BodyRenderer {
         }
         if (ctrl.type === 'shutter') {
           shutterCtrlSpec = ctrl;
-          shutterBtnEl = mounted?.el || null;
+          shutterInstance = mounted?.instance || null;
+        }
+        if (ctrl.type === 'mode_dial' && mounted?.instance) {
+          this._modeDials.push(mounted.instance);
+        }
+        if (ctrl.type === 'multi_switch' && mounted?.instance) {
+          this._shootSwitches.push(mounted.instance);
+        }
+        if (ctrl.type === 'dial' && stage === this._rearStage && mounted?.el && mounted?.instance) {
+          delegatedWheelDials.push({ el: mounted.el, instance: mounted.instance, target: ctrl.target || ctrl.id });
         }
         if (ctrl.shortcut && ctrl.code) {
           const keys = Array.isArray(ctrl.shortcut) ? ctrl.shortcut : [ctrl.shortcut];
@@ -314,13 +368,37 @@ export class BodyRenderer {
           }
         }
         if (ctrl.type === 'dial' && ctrl.shortcuts) {
-          if (ctrl.shortcuts.dec) shortcutDialMap.set(ctrl.shortcuts.dec, { target: ctrl.target || 'wheel', delta: -1 });
-          if (ctrl.shortcuts.inc) shortcutDialMap.set(ctrl.shortcuts.inc, { target: ctrl.target || 'wheel', delta: 1 });
+          const addDialKey = (k, delta) => {
+            if (!k) return;
+            const entry = { target: ctrl.target || 'wheel', delta };
+            shortcutDialMap.set(k, entry);
+            if (/^[a-z]$/i.test(k)) {
+              shortcutDialMap.set(k.toLowerCase(), entry);
+              shortcutDialMap.set(k.toUpperCase(), entry);
+            }
+          };
+          addDialKey(ctrl.shortcuts.dec, -1);
+          addDialKey(ctrl.shortcuts.inc, 1);
         }
       }
     }
 
-    this._bindKeyboardShortcuts({ shortcutHoldMap, shortcutDialMap, shutterCtrlSpec, shutterBtnEl, signal });
+    if (this._rearStage?.addEventListener && delegatedWheelDials.length) {
+      this._rearStage.addEventListener('wheel', (e) => {
+        if (typeof e.clientX !== 'number' || typeof e.clientY !== 'number') return;
+        for (const item of delegatedWheelDials) {
+          if (item.el.contains?.(e.target) || e.target === item.el) return;
+          const r = item.el.getBoundingClientRect?.();
+          if (!r) continue;
+          if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) {
+            item.instance.handleWheel(e);
+            return;
+          }
+        }
+      }, { passive: false, signal });
+    }
+
+    this._bindKeyboardShortcuts({ shortcutHoldMap, shortcutDialMap, shutterCtrlSpec, shutterInstance, signal });
     updateCapabilityStrip(schema, this._doc);
     return schema;
   }
@@ -352,14 +430,18 @@ export class BodyRenderer {
       btn.type = 'button';
       btn.id = 'btn-top-shutter';
       btn.className = 'hotspot hotspot-circle';
-      btn.setAttribute('aria-label', ctrl.label || '快门 S1 / Shift S2');
-      btn.title = ctrl.title || '快门 S1 / Shift S2';
+      const defaultLabel = '快门 (点击拍摄 S1+S2 / Alt 半按 S1)';
+      const shutterLabel = (!ctrl.label || /Shift/i.test(ctrl.label)) ? defaultLabel : ctrl.label;
+      const shutterTitle = (!ctrl.title || /Shift/i.test(ctrl.title)) ? defaultLabel : ctrl.title;
+      btn.setAttribute('aria-label', shutterLabel);
+      btn.title = shutterTitle;
       applyRectStyle(btn, ctrl.rect);
       const s1 = ctrl.s1_code || ctrl.code || '0x15010020';
       const s2 = ctrl.s2_code || '0x15010030';
-      const instance = new MomentarySwitch({
+      const instance = new ShutterSwitch({
         el: btn,
-        getCode: (e) => (e?.shiftKey ? s2 : s1),
+        s1Code: s1,
+        s2Code: s2,
         transport: this._transport,
         id: 'hw:shutter',
       });
@@ -452,6 +534,24 @@ export class BodyRenderer {
     }
 
     if (ctrl.type === 'multi_switch') {
+      const positions = ctrl.positions || ['still', 'movie', 'sq'];
+      if (ctrl.shape === 'circle') {
+        const btn = doc.createElement('button');
+        btn.type = 'button';
+        btn.id = `ctrl-${ctrl.id}`;
+        btn.className = 'hotspot hotspot-circle hotspot-multi-switch-circle';
+        btn.setAttribute('aria-label', ctrl.label || '模式切换');
+        btn.title = ctrl.title || ctrl.label || '模式切换';
+        applyRectStyle(btn, ctrl.rect);
+        const instance = new MultiPositionSwitch({
+          el: btn,
+          positions,
+          value: ctrl.value ?? null,
+          onChange: (pos, idx) => this._actions.onMultiSwitch?.(pos, idx, ctrl),
+          signal,
+        });
+        return { el: btn, instance };
+      }
       const div = doc.createElement('div');
       div.id = `ctrl-${ctrl.id}`;
       div.className = 'hotspot-multi-switch';
@@ -460,7 +560,6 @@ export class BodyRenderer {
       div.setAttribute('aria-label', ctrl.label || '模式切换');
       div.title = ctrl.title;
       applyRectStyle(div, ctrl.rect);
-      const positions = ctrl.positions || ['still', 'movie', 'sq'];
       positions.forEach((p, idx) => {
         const seg = doc.createElement('button');
         seg.type = 'button';
@@ -498,29 +597,35 @@ export class BodyRenderer {
     return null;
   }
 
-  _bindKeyboardShortcuts({ shortcutHoldMap, shortcutDialMap, shutterCtrlSpec, shutterBtnEl, signal }) {
+  _bindKeyboardShortcuts({ shortcutHoldMap, shortcutDialMap, shutterCtrlSpec, shutterInstance, signal }) {
     if (!this._win?.addEventListener) return;
-    const activeSpace = new Set();
-    this._controller.register({ reset: () => activeSpace.clear() });
-
     const s1 = shutterCtrlSpec?.s1_code || shutterCtrlSpec?.code || '0x15010020';
     const s2 = shutterCtrlSpec?.s2_code || '0x15010030';
+    const spaceShutter = shutterInstance || new ShutterSwitch({
+      el: null,
+      s1Code: s1,
+      s2Code: s2,
+      transport: this._transport,
+      id: 'kbd:shutter',
+    });
+    if (!shutterInstance) this._controller.register(spaceShutter);
 
     this._win.addEventListener('keydown', (e) => {
+      if (e.defaultPrevented) return;
       const tag = e.target?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.metaKey || e.ctrlKey) return;
 
       if (e.key === ' ') {
         if (tag === 'BUTTON') return;
         e.preventDefault?.();
         if (!e.repeat) {
-          const code = e.shiftKey ? s2 : s1;
-          activeSpace.add(code);
-          this._transport.acquire(code, 'kbd:space', shutterBtnEl);
+          spaceShutter.pressKey('space', e);
         }
         return;
       }
+
+      if (e.altKey) return;
 
       const dial = shortcutDialMap.get(e.key);
       if (dial) {
@@ -541,8 +646,7 @@ export class BodyRenderer {
 
     this._win.addEventListener('keyup', (e) => {
       if (e.key === ' ') {
-        for (const code of activeSpace) this._transport.release(code, 'kbd:space');
-        activeSpace.clear();
+        spaceShutter.releaseKey(e);
         return;
       }
       const hold = shortcutHoldMap.get(e.key);

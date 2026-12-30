@@ -8,7 +8,7 @@ from pathlib import Path
 import struct
 import threading
 from typing import Any
-from PIL import Image
+from PIL import Image, ImageOps
 
 try:
     import numpy as _np
@@ -150,6 +150,31 @@ def decode_image_to_rgb24(data: bytes, width: int = 640, height: int = 480) -> b
         return rgb.tobytes()
 
 
+def decode_photo_letterbox_rgb24(
+    source: Path | str | bytes,
+    width: int = 640,
+    height: int = 480,
+) -> bytes:
+    """Decode a photo path or bytes with EXIF orientation and letterbox onto pure black RGB24."""
+    src: Path | str | io.BytesIO = io.BytesIO(source) if isinstance(source, (bytes, bytearray)) else source
+    with Image.open(src) as img:
+        oriented = ImageOps.exif_transpose(img)
+        rgb = oriented.convert("RGB")
+        iw, ih = rgb.size
+        if iw <= 0 or ih <= 0:
+            return b"\x00" * (width * height * 3)
+        scale = min(width / iw, height / ih)
+        nw = max(1, min(width, int(round(iw * scale))))
+        nh = max(1, min(height, int(round(ih * scale))))
+        if (nw, nh) != (iw, ih):
+            rgb = rgb.resize((nw, nh), Image.Resampling.BILINEAR)
+        if (nw, nh) == (width, height):
+            return rgb.tobytes()
+        canvas = Image.new("RGB", (width, height), (0, 0, 0))
+        canvas.paste(rgb, ((width - nw) // 2, (height - nh) // 2))
+        return canvas.tobytes()
+
+
 def _decode_rgba4444_fallback(raw_bytes: bytes, width: int, height: int) -> bytes:
     npixels = width * height
     if _np is not None:
@@ -255,8 +280,9 @@ def get_processed_backdrop_rgb24(
     bg_rgb24: bytes | None = None,
     camera_stack: Any = None,
     source_key: str | None = None,
+    bypass_isp: bool = False,
 ) -> bytes:
-    """Resolve backdrop or custom CMOS RGB24 and run through VirtualCameraStack unless raw_black."""
+    """Resolve backdrop or custom CMOS RGB24 and run through VirtualCameraStack unless bypassed."""
     expected_rgb = width * height * 3
     if bg_rgb24 is not None and len(bg_rgb24) >= expected_rgb:
         base_rgb = bg_rgb24[:expected_rgb]
@@ -264,7 +290,8 @@ def get_processed_backdrop_rgb24(
     else:
         base_rgb = get_backdrop_rgb24(scene, width=width, height=height)
         skey = source_key or f"scene:{scene}"
-    if camera_stack is not None and scene != "raw_black":
+    skip_isp = bypass_isp or scene == "raw_black" or (skey or "").startswith("playback:")
+    if camera_stack is not None and not skip_isp:
         return camera_stack.process_liveview(base_rgb, width=width, height=height, source_key=skey)
     return base_rgb
 
@@ -278,6 +305,7 @@ def compose_raw_to_rgb24(
     bg_rgb24: bytes | None = None,
     camera_stack: Any = None,
     source_key: str | None = None,
+    bypass_isp: bool = False,
 ) -> bytes:
     fmt = pixel_format.lower()
     npixels = width * height
@@ -293,6 +321,7 @@ def compose_raw_to_rgb24(
         bg_rgb24=bg_rgb24,
         camera_stack=camera_stack,
         source_key=source_key,
+        bypass_isp=bypass_isp,
     )
 
     if fmt in ("xrgb8888", "argb8888"):
@@ -332,6 +361,7 @@ def compose_raw_to_jpeg(
     bg_rgb24: bytes | None = None,
     camera_stack: Any = None,
     source_key: str | None = None,
+    bypass_isp: bool = False,
 ) -> bytes:
     """Fast RGBA4444/XRGB8888/RGB24 composite + JPEG encode."""
     fmt = pixel_format.lower()
@@ -343,6 +373,7 @@ def compose_raw_to_jpeg(
             bg_rgb24=bg_rgb24,
             camera_stack=camera_stack,
             source_key=source_key,
+            bypass_isp=bypass_isp,
         )
         bio = io.BytesIO()
         with _COMP_LOCK:
@@ -361,6 +392,7 @@ def compose_raw_to_jpeg(
         bg_rgb24=bg_rgb24,
         camera_stack=camera_stack,
         source_key=source_key,
+        bypass_isp=bypass_isp,
     )
     return encode_jpeg_rgb24(comp_rgb, quality=quality, width=width, height=height)
 

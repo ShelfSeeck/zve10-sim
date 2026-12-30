@@ -4,6 +4,7 @@ import {
   KeyTransport,
   TouchPanel,
 } from './hardware_controls.js';
+import { renderLcdOverlayState, showBootOverlay } from './monitor.js';
 
 function flashActive(btnEl) {
   if (!btnEl) return;
@@ -23,30 +24,51 @@ export function createKeyTransport() {
 }
 
 export async function handlePowerAction(state, el, action) {
-  const res = await apiPost('/api/power', { action });
-  if (!res.ok) return;
-  const powered = Boolean(res.powered);
-  state.powered = powered;
+  if (state.powerPending) return;
+  state.powerPending = true;
   el.btnPower = $('#btn-power') || el.btnPower;
-  el.btnPower?.setAttribute('aria-pressed', powered ? 'true' : 'false');
-  if (el.lcdFrame) el.lcdFrame.dataset.powered = powered ? '1' : '0';
-  if (!powered) {
-    el.lcdOverlay.hidden = true;
-    el.hdrMetric.textContent = '已关机';
-  } else {
-    el.lcdOverlay.hidden = false;
-    el.lcdOverlayText.textContent = '启动中…';
+  if (el.btnPower) el.btnPower.disabled = true;
+  const turningOff = state.powered !== false && (action === 'off' || action === 'toggle');
+  if (turningOff) showBootOverlay(el, '关机中…');
+  try {
+    const res = await apiPost('/api/power', { action });
+    if (!res.ok) {
+      if (!state.faulted && state.preflightOk !== false) {
+        renderLcdOverlayState(el, { visible: false });
+      }
+      showToast(el.toastRegion, `电源操作失败: ${res.error || '未知错误'}`);
+      return;
+    }
+    const powered = Boolean(res.powered);
+    state.powered = powered;
+    state.booting = Boolean(res.booting);
+    state.ready = Boolean(res.ready);
+    el.btnPower?.setAttribute('aria-pressed', powered ? 'true' : 'false');
+    if (el.lcdFrame) el.lcdFrame.dataset.powered = powered ? '1' : '0';
+    if (!powered) {
+      renderLcdOverlayState(el, { visible: false });
+      if (el.hdrMetric) el.hdrMetric.textContent = '已关机';
+    } else if (res.booting && !res.ready) {
+      showBootOverlay(el, '启动中…');
+    } else if (res.ready && !state.faulted && state.preflightOk !== false) {
+      renderLcdOverlayState(el, { visible: false });
+    }
+  } finally {
+    state.powerPending = false;
+    if (el.btnPower) el.btnPower.disabled = false;
   }
 }
 
-export function bindInput(state, el, transport = createKeyTransport()) {
+export function bindInput(state, el, transport = createKeyTransport(), touchOptions = {}) {
   const controller = new HardwareInputController(transport);
   controller.attachWindowGuards(window, document);
 
-  // Persistent 640x480 Touchscreen Panel (keeps blur/visibility reset guards alive across model switches)
+  // Persistent Touchscreen Panel (keeps blur/visibility reset guards alive across model switches)
   const touchPanel = new TouchPanel({
     el: el.touchSurface,
     hudEl: el.touchHud,
+    isFlipped: () => Boolean(state.flipped),
+    getBounds: touchOptions.getBounds || (() => ({ width: 640, height: 480 })),
     sendTouch: (action, pt) => apiPost('/api/touch', { action, x: pt.x, y: pt.y }),
   });
   controller.register(touchPanel);
@@ -81,30 +103,61 @@ export function bindInput(state, el, transport = createKeyTransport()) {
     }
   });
 
-  $('#btn-swipe-drawer')?.addEventListener('click', () => {
-    apiPost('/api/touch', { action: 'swipe', x: 12, y: 240, x2: 110, y2: 240, steps: 10 });
+  let shotPending = false;
+  let sdPending = false;
+  let cmosPending = false;
+
+  const btnShot = $('#btn-shot');
+  btnShot?.addEventListener('click', async () => {
+    if (shotPending) return;
+    shotPending = true;
+    btnShot.disabled = true;
+    try {
+      const res = await apiPost('/api/screenshot');
+      showToast(
+        el.toastRegion,
+        res.ok ? `已保存 ${res.composed || 'output/'}` : `截图失败: ${res.error || '未知错误'}`,
+      );
+    } finally {
+      shotPending = false;
+      btnShot.disabled = false;
+    }
   });
 
-  $('#btn-shot')?.addEventListener('click', async () => {
-    const res = await apiPost('/api/screenshot');
-    showToast(el.toastRegion, res.ok ? `已保存 ${res.composed || 'output/'}` : '截图失败');
+  const btnSdInsert = $('#btn-sd-insert');
+  const btnSdEject = $('#btn-sd-eject');
+  const runSdAction = async (action, okMsg) => {
+    if (sdPending) return;
+    sdPending = true;
+    if (btnSdInsert) btnSdInsert.disabled = true;
+    if (btnSdEject) btnSdEject.disabled = true;
+    try {
+      const res = await apiPost('/api/sd', { action });
+      showToast(el.toastRegion, res.ok ? okMsg : `SD 操作失败: ${res.error || '未知错误'}`);
+    } finally {
+      sdPending = false;
+      if (btnSdInsert) btnSdInsert.disabled = false;
+      if (btnSdEject) btnSdEject.disabled = false;
+    }
+  };
+  btnSdInsert?.addEventListener('click', () => runSdAction('insert', 'SD 卡已插入'));
+  btnSdEject?.addEventListener('click', () => runSdAction('eject', 'SD 卡已弹出'));
+
+  const btnCmosApply = $('#btn-cmos-apply');
+  btnCmosApply?.addEventListener('click', async () => {
+    if (cmosPending) return;
+    cmosPending = true;
+    btnCmosApply.disabled = true;
+    try {
+      const path = $('#input-cmos-image')?.value?.trim() || '';
+      const res = await apiPost('/api/cmos', { path });
+      const okMsg = res.active === false ? 'CMOS 图像已清除' : 'CMOS 图像已更新';
+      showToast(el.toastRegion, res.ok ? okMsg : `CMOS 设置失败: ${res.error || '路径无效'}`);
+    } finally {
+      cmosPending = false;
+      btnCmosApply.disabled = false;
+    }
   });
 
-  $('#btn-sd-insert')?.addEventListener('click', async () => {
-    const res = await apiPost('/api/sd', { action: 'insert' });
-    showToast(el.toastRegion, res.ok ? 'SD 卡已插入' : `SD 操作失败: ${res.error || '未知错误'}`);
-  });
-
-  $('#btn-sd-eject')?.addEventListener('click', async () => {
-    const res = await apiPost('/api/sd', { action: 'eject' });
-    showToast(el.toastRegion, res.ok ? 'SD 卡已弹出' : `SD 操作失败: ${res.error || '未知错误'}`);
-  });
-
-  $('#btn-cmos-apply')?.addEventListener('click', async () => {
-    const path = $('#input-cmos-image')?.value?.trim() || '';
-    const res = await apiPost('/api/cmos', { path });
-    showToast(el.toastRegion, res.ok ? 'CMOS 图像已更新' : `CMOS 设置失败: ${res.error || '路径无效'}`);
-  });
-
-  return { transport, touchPanel };
+  return { transport, touchPanel, controller };
 }

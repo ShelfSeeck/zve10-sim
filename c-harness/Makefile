@@ -13,7 +13,11 @@ COMMON_HDRS := common/sim_wire.h common/sim_b64.h common/sim_device_rpc.h
 GEN1_HDRS   := $(COMMON_HDRS) \
                gen1_astra/gen1_profile_schema.h \
                gen1_astra/sim_transport.h gen1_astra/sim_cam_stack.h \
-               gen1_astra/sim_input.h gen1_astra/sim_capture.h gen1_astra/cam_sim.h \
+               gen1_astra/sim_input.h gen1_astra/sim_model_bridge.h \
+               gen1_astra/sim_model_core.h gen1_astra/sim_model_runtime.h \
+               gen1_astra/sim_model_shoot.h gen1_astra/sim_model_playback.h \
+               gen1_astra/sim_model_setup_net.h gen1_astra/sim_model_dispatch.h \
+               gen1_astra/sim_capture.h gen1_astra/cam_sim.h \
                gen1_astra/ui-raster.h gen1_astra/ui-gemini-raster.h \
                gen1_astra/ui-gemini-backend.h gen1_astra/ui-present.h \
                gen1_astra/ui-slow-clear.h gen1_astra/ui-headless.h
@@ -41,7 +45,7 @@ $(OUT_DIR)/libuiobserve-sim.so: gen1_astra/ui-observe-gen1.c $(GEN1_HDRS) $(MODE
 	@command -v $(ARM_CC) >/dev/null 2>&1 || { echo "[ERROR] Missing ARMv7 cross-compiler '$(ARM_CC)'. Install or set ARM_CC=/path/to/arm-linux-gnueabi-gcc." >&2; exit 1; }
 	@test -d "$(MODEL_UPSTREAM_DIR)/source/ui" || { echo "[ERROR] Missing upstream headers at '$(MODEL_UPSTREAM_DIR)/source/ui'. Run 'git submodule update --init' or set ZVE10_QEMU_DIR=/path/to/zve10-qemu." >&2; exit 1; }
 	@mkdir -p $(OUT_DIR)
-	$(ARM_CC) -shared -fPIC -O3 -funroll-loops -fomit-frame-pointer -march=armv7-a -mfloat-abi=soft \
+	$(ARM_CC) -shared -fPIC -O3 -funroll-loops -fomit-frame-pointer -march=armv7-a -mfloat-abi=softfp -mfpu=vfpv3-d16 \
 		-Wall -Wextra -Wno-unused-variable -Wno-format-truncation \
 		-DSIM_GEN1_PROFILE_HEADER='"$(MODEL_PROFILE_INC)"' \
 		-I. -Igen1_astra -Icommon -I$(MODEL_UPSTREAM_DIR)/source/ui -I$(MODEL_UPSTREAM_DIR)/source/menu \
@@ -51,7 +55,7 @@ $(OUT_DIR)/libuiobserve-sim.so: gen1_astra/ui-observe-gen1.c $(GEN1_HDRS) $(MODE
 $(OUT_DIR)/libsim-temp-stub.so: common/sim_temp_stub.c
 	@command -v $(ARM_CC) >/dev/null 2>&1 || { echo "[ERROR] Missing ARMv7 cross-compiler '$(ARM_CC)'. Install or set ARM_CC=/path/to/arm-linux-gnueabi-gcc." >&2; exit 1; }
 	@mkdir -p $(OUT_DIR)
-	$(ARM_CC) -shared -fPIC -O3 -funroll-loops -fomit-frame-pointer -march=armv7-a -mfloat-abi=soft \
+	$(ARM_CC) -shared -fPIC -O3 -funroll-loops -fomit-frame-pointer -march=armv7-a -mfloat-abi=softfp -mfpu=vfpv3-d16 \
 		-Wall -Wextra \
 		-o $@ $< -ldl
 	python3 $(VERIFY_GUEST_ABI) --arch armv7 --max-glibc 2.11 $@
@@ -110,7 +114,7 @@ $(OUT_ROOT):
 $(OUT_ROOT)/libmorton_dec.so: common/frame_dec.c | $(OUT_ROOT)
 	$(HOST_CC) -shared -fPIC -O3 -march=native -Wall -Wextra -Werror -o $@ $<
 
-test-host: $(OUT_ROOT)/libmorton_dec.so tests/test_c_harness.c common/frame_dec.c common/sim_shd.c $(COMMON_HDRS) $(MODEL_PROFILES) gen2_bionz_xr/sim_gen2_bridge.h gen2_bionz_xr/sim_gen2_agent.c gen2_bionz_xr/sim_gen2_preload.c gen3_bionz_xr2/sim_gen3_bridge.h gen3_bionz_xr2/sim_gen3_agent.c gen1_astra/ui-raster.h gen1_astra/ui-gemini-raster.h gen1_astra/ui-present.h gen1_astra/sim_cam_stack.h | $(OUT_ROOT)
+test-host: $(OUT_ROOT)/libmorton_dec.so tests/test_c_harness.c common/frame_dec.c common/sim_shd.c $(COMMON_HDRS) $(MODEL_PROFILES) gen2_bionz_xr/sim_gen2_bridge.h gen2_bionz_xr/sim_gen2_agent.c gen2_bionz_xr/sim_gen2_preload.c gen3_bionz_xr2/sim_gen3_bridge.h gen3_bionz_xr2/sim_gen3_agent.c gen1_astra/ui-raster.h gen1_astra/ui-gemini-raster.h gen1_astra/ui-present.h gen1_astra/sim_cam_stack.h gen1_astra/cam_sim.h gen1_astra/sim_input.h gen1_astra/sim_model_bridge.h gen1_astra/sim_model_core.h gen1_astra/sim_model_runtime.h gen1_astra/sim_model_shoot.h gen1_astra/sim_model_playback.h gen1_astra/sim_model_setup_net.h gen1_astra/sim_model_dispatch.h | $(OUT_ROOT)
 	$(HOST_CC) $(HOST_ASAN_CFLAGS) -I. -Icommon -o $(TEST_BIN) tests/test_c_harness.c -lpthread -lm
 	$(TEST_BIN)
 

@@ -102,35 +102,76 @@ export function renderDoctor(el, doctorData) {
   el.doctorBox.textContent = lines.join('\n');
 }
 
-export function kickStream(state, el) {
+export function kickStream(state, el, { force = false } = {}) {
   if (!el.lcdStream) return;
   const now = Date.now();
-  if (now - (state.lastStreamKickAt || 0) < 2000) return;
+  if (!force && now - (state.lastStreamKickAt || 0) < 2000) return;
   state.lastStreamKickAt = now;
   el.lcdStream.src = `/api/stream?t=${now}`;
 }
 
-export function setupStreamRecovery(state, el) {
+export function setupStreamRecovery(state, el, { retryMs = 2000 } = {}) {
   let fallbackTimer = null;
+  let fallbackInFlight = false;
+  let lastFallbackAt = 0;
+  let scheduledAt = 0;
+
+  el.lcdStream?.addEventListener('load', () => {
+    if (String(el.lcdStream.src || '').includes('/api/stream')) {
+      fallbackInFlight = false;
+      clearTimeout(fallbackTimer);
+      fallbackTimer = null;
+    }
+  });
+
   el.lcdStream?.addEventListener('error', () => {
     const now = Date.now();
-    state.lastStreamKickAt = now;
-    state.streamErrors += 1;
-    el.lcdStream.src = `/api/frame.png?t=${now}`;
-    clearTimeout(fallbackTimer);
-    fallbackTimer = setTimeout(() => {
-      state.lastStreamKickAt = Date.now();
-      el.lcdStream.src = `/api/stream?t=${state.lastStreamKickAt}`;
-    }, 2000);
+    state.streamErrors = (state.streamErrors || 0) + 1;
+    const currentSrc = String(el.lcdStream.src || '');
+    const isSnapshot = currentSrc.includes('/api/frame.');
+    const canTrySnapshot = !isSnapshot && !fallbackInFlight && !state.wasOffline && (now - lastFallbackAt >= retryMs);
+
+    if (canTrySnapshot) {
+      fallbackInFlight = true;
+      lastFallbackAt = now;
+      state.lastStreamKickAt = now;
+      el.lcdStream.src = `/api/frame.jpg?t=${now}`;
+    }
+
+    if (fallbackTimer && (state.lastStreamKickAt || 0) > scheduledAt) {
+      clearTimeout(fallbackTimer);
+      fallbackTimer = null;
+    }
+
+    if (!fallbackTimer) {
+      const thisScheduledAt = Math.max(now, state.lastStreamKickAt || 0);
+      scheduledAt = thisScheduledAt;
+      fallbackTimer = setTimeout(() => {
+        fallbackTimer = null;
+        fallbackInFlight = false;
+        if (state.powered === false || state.wasOffline) return;
+        if ((state.lastStreamKickAt || 0) > thisScheduledAt) return;
+        state.lastStreamKickAt = Date.now();
+        el.lcdStream.src = `/api/stream?t=${state.lastStreamKickAt}`;
+      }, retryMs);
+    }
   });
 }
 
 function setBodyControlsDisabled(el, disabled) {
   el.topStage?.classList.toggle('is-disabled', disabled);
   el.lcdFrame?.classList.toggle('is-disabled', disabled);
+  if (el.touchSurface) el.touchSurface.tabIndex = disabled ? -1 : 0;
+  if (disabled && el.touchHud) el.touchHud.hidden = true;
 }
 
-function renderLcdOverlayState(el, { visible, mode = 'boot', text = '', detail = '', showDoctor = false, showReboot = false, showLogs = false }) {
+export function tempPresetFromRaw(tempBoxRaw) {
+  if (tempBoxRaw <= 400) return 'danger';
+  if (tempBoxRaw <= 550) return 'warn';
+  return 'normal';
+}
+
+export function renderLcdOverlayState(el, { visible, mode = 'boot', text = '', detail = '', showDoctor = false, showReboot = false, showLogs = false }) {
   if (!el.lcdOverlay) return;
   el.lcdOverlay.hidden = !visible;
   el.lcdOverlay.classList.toggle('is-preflight', mode === 'preflight');
@@ -148,15 +189,30 @@ function renderLcdOverlayState(el, { visible, mode = 'boot', text = '', detail =
   if (el.btnOverlayLogs) el.btnOverlayLogs.hidden = !showLogs;
 }
 
+export function showBootOverlay(el, text = '启动中…') {
+  renderLcdOverlayState(el, { visible: true, mode: 'boot', text });
+}
+
 export async function pollTargets(state, el) {
+  const seq = (state.targetsReqSeq = (state.targetsReqSeq || 0) + 1);
+  state.targetsInFlight = true;
   try {
     const data = await apiGet('/api/targets');
+    if (seq !== state.targetsReqSeq) return null;
     const targets = Array.isArray(data) ? data : (Array.isArray(data.targets) ? data.targets : []);
-    if (data.active) state.currentModel = data.active;
-    if (targets.length) renderModelRow(state, el, targets);
+    if (targets.length) {
+      const renderState = state.currentModel ? state : { ...state, currentModel: data.active || '' };
+      renderModelRow(renderState, el, targets);
+    }
+    if (!state.modelSwitchPending && data.active && state.currentModel && data.active !== state.currentModel) {
+      state.onModelDetected?.(data.active);
+    }
     return data;
   } catch {
+    if (seq !== state.targetsReqSeq) return null;
     return null;
+  } finally {
+    if (seq === state.targetsReqSeq) state.targetsInFlight = false;
   }
 }
 
@@ -165,16 +221,35 @@ export async function pollDoctor(el) {
     const data = await apiGet('/api/doctor');
     renderDoctor(el, data);
     return data;
-  } catch {
+  } catch (err) {
+    const detail = err?.message || '无法连接到后端服务';
+    if (el.doctorSummary) el.doctorSummary.textContent = '资源状态加载失败';
+    if (el.doctorBox) el.doctorBox.textContent = `加载失败: ${detail}`;
     return null;
   }
 }
 
+const WARN_LOG_FLAGS = new Set(['caut', 'ufb']);
+
 export async function pollState(state, el) {
+  const seq = (state.stateReqSeq = (state.stateReqSeq || 0) + 1);
+  state.stateInFlight = true;
+  let data;
   try {
-    const data = await apiGet('/api/state');
+    data = await apiGet('/api/state');
+  } catch {
+    if (seq !== state.stateReqSeq) return null;
+    state.stateInFlight = false;
+    state.wasOffline = true;
+    if (el.hdrMetric) el.hdrMetric.textContent = '离线';
+    return null;
+  }
+  if (seq !== state.stateReqSeq) return null;
+  try {
+    const wasOffline = Boolean(state.wasOffline);
     const wasBooting = Boolean(state.booting);
     const wasPowered = state.powered !== false;
+    state.wasOffline = false;
     const powered = data.powered !== false;
     state.powered = powered;
     state.ready = Boolean(data.ready);
@@ -182,8 +257,7 @@ export async function pollState(state, el) {
     state.preflightOk = data.preflight_ok !== false;
     state.faulted = Boolean(data.faulted);
 
-    if (data.model && data.model !== state.currentModel) {
-      state.currentModel = data.model;
+    if (data.model && data.model !== state.currentModel && !state.modelSwitchPending) {
       state.onModelDetected?.(data.model);
     }
 
@@ -201,13 +275,17 @@ export async function pollState(state, el) {
       state.lang = data.lang;
       updatePressedGroup('[data-profile]', (b) => b.dataset.profile === data.profile);
       updatePressedGroup('[data-lang]', (b) => b.dataset.lang === data.lang);
-      if (data.profile === 'custom' && Array.isArray(data.plugins) && data.plugins.length) {
-        el.inputCustomSo.value = data.plugins.join(', ');
+      if (el.inputCustomSo) {
+        if (data.profile === 'custom' && Array.isArray(data.plugins) && data.plugins.length) {
+          el.inputCustomSo.value = data.plugins.join(', ');
+        }
+        el.inputCustomSo.hidden = state.profile !== 'custom';
       }
-      el.inputCustomSo.hidden = state.profile !== 'custom';
     }
 
-    if (data.faulted === true) {
+    if (state.powerPending) {
+      // Keep the in-flight power transition overlay intact until /api/power settles.
+    } else if (data.faulted === true) {
       setBodyControlsDisabled(el, true);
       const reason = data.fault_reason || data.fault_message || '固件异常，实体按键已禁用';
       renderLcdOverlayState(el, {
@@ -218,7 +296,11 @@ export async function pollState(state, el) {
         showReboot: true,
         showLogs: true,
       });
-      el.hdrMetric.textContent = '固件异常';
+      if (el.hdrMetric) el.hdrMetric.textContent = '固件异常';
+    } else if (!powered) {
+      setBodyControlsDisabled(el, true);
+      renderLcdOverlayState(el, { visible: false });
+      if (el.hdrMetric) el.hdrMetric.textContent = '已关机';
     } else if (data.preflight_ok === false) {
       setBodyControlsDisabled(el, false);
       const missing = data.missing_resources || data.preflight?.missing || [];
@@ -232,30 +314,31 @@ export async function pollState(state, el) {
         detail,
         showDoctor: true,
       });
-      el.hdrMetric.textContent = '资源缺失';
-    } else if (!powered) {
-      setBodyControlsDisabled(el, false);
-      renderLcdOverlayState(el, { visible: false });
-      el.hdrMetric.textContent = '已关机';
+      if (el.hdrMetric) el.hdrMetric.textContent = '资源缺失';
     } else {
       setBodyControlsDisabled(el, false);
       if (data.booting) {
-        renderLcdOverlayState(el, { visible: true, mode: 'boot', text: '启动中…' });
+        showBootOverlay(el, '启动中…');
       } else if (data.ready) {
         renderLcdOverlayState(el, { visible: false });
-        if (wasBooting || !wasPowered || (el.lcdStream && el.lcdStream.naturalWidth === 0)) {
-          kickStream(state, el);
+        if (wasOffline || wasBooting || !wasPowered || (el.lcdStream && el.lcdStream.naturalWidth === 0)) {
+          kickStream(state, el, { force: wasOffline });
         }
       }
 
       const status = data.booting ? '启动中' : (data.ready ? '就绪' : '未就绪');
       const fps = Number(data.fps || 0).toFixed(0);
       const ms = typeof data.capture_ms === 'number' ? `${data.capture_ms.toFixed(1)} ms` : '-- ms';
-      el.hdrMetric.textContent = `${status} · ${fps} fps · ${ms}`;
+      if (el.hdrMetric) el.hdrMetric.textContent = `${status} · ${fps} fps · ${ms}`;
     }
 
     if (data.scene) {
+      state.scene = data.scene;
       updatePressedGroup('[data-scene]', (b) => b.dataset.scene === data.scene);
+    }
+    if (typeof data.temp_box_raw === 'number') {
+      const tempPreset = tempPresetFromRaw(data.temp_box_raw);
+      updatePressedGroup('[data-temp-preset]', (b) => b.dataset.tempPreset === tempPreset);
     }
     if (typeof data.flipped === 'number') {
       state.flipped = data.flipped;
@@ -269,42 +352,88 @@ export async function pollState(state, el) {
     if (typeof data.exp_mode === 'number') {
       updatePressedGroup('[data-exp]', (b) => Number(b.dataset.exp) === data.exp_mode);
     }
+    if (data.still_movie_sq !== undefined || data.mode_dial !== undefined) {
+      state.onSyncBodyState?.({
+        still_movie_sq: data.still_movie_sq,
+        mode_dial: data.mode_dial,
+      });
+    }
+    const nextShotCount = data.camera_summary?.shot_count;
+    if (typeof nextShotCount === 'number' && !state.camCapturePending) {
+      if (state.lastShotCount !== null && state.lastShotCount !== undefined && nextShotCount > state.lastShotCount) {
+        state.onShutterCapture?.(data.camera_summary);
+      }
+      state.lastShotCount = nextShotCount;
+    }
     if (data.log_status) {
       for (const pill of $$('.flag-pill', el.logStatusGrid)) {
         const flag = pill.dataset.flag;
         const val = Number(data.log_status[flag] || 0);
         pill.textContent = `${flag}:${val}`;
-        pill.classList.toggle('is-on', val > 0);
+        const isWarn = WARN_LOG_FLAGS.has(flag);
+        pill.classList.toggle('is-warn', isWarn && val > 0);
+        pill.classList.toggle('is-on', !isWarn && val > 0);
       }
     }
-  } catch {
-    el.hdrMetric.textContent = '离线';
+    return data;
+  } finally {
+    if (seq === state.stateReqSeq) state.stateInFlight = false;
+  }
+}
+
+function updateLogBox(box, text, forceScroll = false) {
+  if (!box) return;
+  const nearBottom = (box.scrollHeight - box.scrollTop - box.clientHeight) <= 24;
+  box.textContent = text;
+  if (forceScroll || nearBottom) {
+    box.scrollTop = box.scrollHeight;
   }
 }
 
 export async function pollLogs(state, el, force = false) {
-  if (!force && !state.logsOpen) return;
+  if (!force && !state.logsOpen) return null;
+  const seq = (state.logsReqSeq = (state.logsReqSeq || 0) + 1);
+  state.logsInFlight = true;
   try {
     const data = await apiGet('/api/logs');
+    if (seq !== state.logsReqSeq) return null;
+    if (el.logsError) {
+      el.logsError.hidden = true;
+      el.logsError.textContent = '';
+    }
     if (Array.isArray(data.plugin_log)) {
       const nextPlugin = data.plugin_log.join('\n') || '';
       if (nextPlugin !== state.lastPluginLog) {
         state.lastPluginLog = nextPlugin;
-        el.pluginLogBox.textContent = nextPlugin;
-        el.pluginLogBox.scrollTop = el.pluginLogBox.scrollHeight;
+        updateLogBox(el.pluginLogBox, nextPlugin, force);
       }
     }
     if (Array.isArray(data.harness_log)) {
       const nextHarness = data.harness_log.join('\n') || '';
       if (nextHarness !== state.lastHarnessLog) {
         state.lastHarnessLog = nextHarness;
-        el.harnessLogBox.textContent = nextHarness;
-        el.harnessLogBox.scrollTop = el.harnessLogBox.scrollHeight;
+        updateLogBox(el.harnessLogBox, nextHarness, force);
       }
     }
-  } catch {
-    // Ignore transient poll errors
+    return data;
+  } catch (err) {
+    if (seq !== state.logsReqSeq) return null;
+    const msg = `日志加载失败: ${err?.message || '无法连接'}`;
+    if (el.logsError) {
+      el.logsError.hidden = false;
+      el.logsError.textContent = msg;
+    } else if (el.harnessLogBox && !state.lastHarnessLog) {
+      el.harnessLogBox.textContent = msg;
+    }
+    return null;
+  } finally {
+    if (seq === state.logsReqSeq) state.logsInFlight = false;
   }
+}
+
+function formatSignedInt(val) {
+  const n = Math.round(Number(val ?? 0));
+  return `${n > 0 ? '+' : ''}${n}`;
 }
 
 export function formatCameraStatus(cam) {
@@ -315,21 +444,37 @@ export function formatCameraStatus(cam) {
       lastShot: '',
       evText: '0.0',
       flashCompText: '0.0',
-      focalText: '24mm',
+      focalText: '16mm',
       focusDistText: '2.00m',
       kelvinText: '5500K',
       abText: '0',
       gmText: '0',
+      aeText: '',
+      contrastText: '0',
+      saturationText: '0',
+      highlightsText: '0',
+      shadowsText: '0',
+      fadeText: '0',
+      grainText: '0',
     };
   }
   const flashReady = cam.flash_ready !== false;
   const ev = Number(cam.ev_comp ?? 0);
   const fcomp = Number(cam.flash_comp ?? 0);
-  const focal = Number(cam.focal_mm ?? 24);
+  const focal = Number(cam.focal_mm ?? 16);
   const fdist = Number(cam.focus_dist_m ?? 2.0);
   const kelvin = Number(cam.wb_kelvin ?? 5500);
-  const ab = Number(cam.wb_ab ?? 0);
-  const gm = Number(cam.wb_gm ?? 0);
+  const aeParts = [];
+  if (cam.effective_iso !== undefined && cam.effective_iso !== null) {
+    aeParts.push(`ISO${cam.effective_iso}`);
+  }
+  if (cam.effective_shutter_str) {
+    aeParts.push(String(cam.effective_shutter_str));
+  }
+  if (cam.f_number !== undefined && cam.f_number !== null) {
+    const f = Number(cam.f_number);
+    if (Number.isFinite(f)) aeParts.push(`F${f >= 10 ? Math.round(f) : f.toFixed(1)}`);
+  }
   return {
     flashText: flashReady ? '闪光就绪' : '回电中',
     flashReady,
@@ -339,12 +484,27 @@ export function formatCameraStatus(cam) {
     focalText: `${Math.round(focal)}mm`,
     focusDistText: `${fdist.toFixed(2)}m`,
     kelvinText: `${Math.round(kelvin)}K`,
-    abText: `${ab > 0 ? '+' : ''}${Math.round(ab)}`,
-    gmText: `${gm > 0 ? '+' : ''}${Math.round(gm)}`,
+    abText: formatSignedInt(cam.wb_ab),
+    gmText: formatSignedInt(cam.wb_gm),
+    aeText: aeParts.length ? `AE: ${aeParts.join(' · ')}` : '',
+    contrastText: formatSignedInt(cam.contrast),
+    saturationText: formatSignedInt(cam.saturation),
+    highlightsText: formatSignedInt(cam.highlights),
+    shadowsText: formatSignedInt(cam.shadows),
+    fadeText: String(Math.round(Number(cam.fade ?? 0))),
+    grainText: String(Math.round(Number(cam.grain ?? 0))),
   };
 }
 
-export function renderCameraDrawer(state, el, cam) {
+function isControlEditing(node) {
+  if (!node) return false;
+  if (node.dataset?.editing === '1') return true;
+  if (typeof globalThis.document !== 'undefined' && globalThis.document?.activeElement === node) return true;
+  if (node.matches?.(':focus')) return true;
+  return false;
+}
+
+export function renderCameraDrawer(state, el, cam, { force = false } = {}) {
   if (!cam || typeof cam !== 'object') return;
   const fmt = formatCameraStatus(cam);
 
@@ -352,12 +512,19 @@ export function renderCameraDrawer(state, el, cam) {
     el.camFlashBadge.textContent = fmt.flashText;
     el.camFlashBadge.classList.toggle('is-on', fmt.flashReady);
   }
-  if (el.camLastShot && fmt.lastShot) {
+  if (el.camLastShot) {
     el.camLastShot.textContent = fmt.lastShot;
   }
+  if (el.camAeReadout) {
+    el.camAeReadout.textContent = fmt.aeText;
+  }
 
-  const setVal = (node, val) => {
+  const canEdit = (node) => Boolean(node && node.dataset?.editing !== '1' && (force || !isControlEditing(node)));
+
+  const setVal = (node, val, valNode = null, valText = null) => {
+    if (node && !canEdit(node)) return;
     if (node && val !== undefined && val !== null) node.value = String(val);
+    if (valNode && valText !== null) valNode.textContent = valText;
   };
 
   const setSelectVal = (node, val, formatLabel = null) => {
@@ -372,12 +539,29 @@ export function renderCameraDrawer(state, el, cam) {
         node.appendChild(opt);
       }
     }
+    if (!canEdit(node)) return;
     node.value = strVal;
   };
 
+  if (el.camFocal) {
+    const minF = Number(cam.min_focal_mm);
+    const maxF = Number(cam.max_focal_mm);
+    if (Number.isFinite(minF) && minF > 0) el.camFocal.min = String(minF);
+    if (Number.isFinite(maxF) && maxF > 0) el.camFocal.max = String(maxF);
+    if (Number.isFinite(minF) && Number.isFinite(maxF) && minF > 0 && maxF > 0) {
+      el.camFocal.disabled = minF >= maxF;
+    }
+  }
+  if (el.camAperture?.options && Number.isFinite(Number(cam.open_aperture_x10))) {
+    const openAp = Number(cam.open_aperture_x10);
+    for (const opt of Array.from(el.camAperture.options)) {
+      const v = Number(opt.value);
+      if (Number.isFinite(v)) opt.disabled = v < openAp;
+    }
+  }
+
   setSelectVal(el.camFlashMode, cam.flash_mode);
-  setVal(el.camFlashComp, cam.flash_comp);
-  if (el.camFlashCompVal) el.camFlashCompVal.textContent = fmt.flashCompText;
+  setVal(el.camFlashComp, cam.flash_comp, el.camFlashCompVal, fmt.flashCompText);
 
   setSelectVal(el.camExpMode, cam.exp_mode);
   setSelectVal(el.camIso, cam.iso, (v) => (Number(v) === 0 ? 'AUTO' : String(v)));
@@ -385,50 +569,54 @@ export function renderCameraDrawer(state, el, cam) {
     setSelectVal(
       el.camShutter,
       `${cam.shutter_num}/${cam.shutter_den}`,
-      (v) => (v === '1/1' ? '1s' : v),
+      (v) => cam.shutter_str || (v === '1/1' ? '1s' : v),
     );
   }
   setSelectVal(el.camAperture, cam.aperture_x10, (v) => {
     const f = Number(v) / 10;
     return `F${f >= 10 ? Math.round(f) : f.toFixed(1)}`;
   });
-  setVal(el.camEv, cam.ev_comp);
-  if (el.camEvVal) el.camEvVal.textContent = fmt.evText;
+  setVal(el.camEv, cam.ev_comp, el.camEvVal, fmt.evText);
 
   setVal(el.camLens, cam.lens_preset);
-  setVal(el.camFocal, cam.focal_mm);
-  if (el.camFocalVal) el.camFocalVal.textContent = fmt.focalText;
+  setVal(el.camFocal, cam.focal_mm, el.camFocalVal, fmt.focalText);
   setVal(el.camFocusMode, cam.focus_mode);
-  setVal(el.camFocusDist, cam.focus_dist_m);
-  if (el.camFocusDistVal) el.camFocusDistVal.textContent = fmt.focusDistText;
+  setVal(el.camFocusDist, cam.focus_dist_m, el.camFocusDistVal, fmt.focusDistText);
 
   setVal(el.camWbMode, cam.wb_mode);
-  setVal(el.camWbKelvin, cam.wb_kelvin);
-  if (el.camWbKelvinVal) el.camWbKelvinVal.textContent = fmt.kelvinText;
-  setVal(el.camWbAb, cam.wb_ab);
-  if (el.camWbAbVal) el.camWbAbVal.textContent = fmt.abText;
-  setVal(el.camWbGm, cam.wb_gm);
-  if (el.camWbGmVal) el.camWbGmVal.textContent = fmt.gmText;
+  setVal(el.camWbKelvin, cam.wb_kelvin, el.camWbKelvinVal, fmt.kelvinText);
+  setVal(el.camWbAb, cam.wb_ab, el.camWbAbVal, fmt.abText);
+  setVal(el.camWbGm, cam.wb_gm, el.camWbGmVal, fmt.gmText);
   setVal(el.camStyle, cam.creative_style);
   setVal(el.camPp, cam.picture_profile);
 
-  setVal(el.camContrast, cam.contrast);
-  setVal(el.camSaturation, cam.saturation);
-  setVal(el.camHighlights, cam.highlights);
-  setVal(el.camShadows, cam.shadows);
-  setVal(el.camFade, cam.fade);
-  setVal(el.camGrain, cam.grain);
-  if (el.camLutPath && typeof cam.lut_name === 'string' && !el.camLutPath.matches?.(':focus')) {
-    el.camLutPath.value = cam.lut_name;
+  setVal(el.camContrast, cam.contrast, el.camContrastVal, fmt.contrastText);
+  setVal(el.camSaturation, cam.saturation, el.camSaturationVal, fmt.saturationText);
+  setVal(el.camHighlights, cam.highlights, el.camHighlightsVal, fmt.highlightsText);
+  setVal(el.camShadows, cam.shadows, el.camShadowsVal, fmt.shadowsText);
+  setVal(el.camFade, cam.fade, el.camFadeVal, fmt.fadeText);
+  setVal(el.camGrain, cam.grain, el.camGrainVal, fmt.grainText);
+  const lutDisplay = typeof cam.lut_path === 'string' && cam.lut_path
+    ? cam.lut_path
+    : (typeof cam.lut_name === 'string' ? cam.lut_name : '');
+  if (el.camLutPath && (typeof cam.lut_path === 'string' || typeof cam.lut_name === 'string') && canEdit(el.camLutPath)) {
+    el.camLutPath.value = lutDisplay;
   }
 }
 
 export async function pollCamera(state, el, force = false) {
   if (!force && !state.camOpen) return null;
-  const res = await getCamera();
-  if (res?.ok && res.camera) {
-    renderCameraDrawer(state, el, res.camera);
-    return res.camera;
+  const seq = (state.camReqSeq = (state.camReqSeq || 0) + 1);
+  state.camInFlight = true;
+  try {
+    const res = await getCamera();
+    if (seq !== state.camReqSeq) return null;
+    if (res?.ok && res.camera) {
+      renderCameraDrawer(state, el, res.camera);
+      return res.camera;
+    }
+    return null;
+  } finally {
+    if (seq === state.camReqSeq) state.camInFlight = false;
   }
-  return null;
 }

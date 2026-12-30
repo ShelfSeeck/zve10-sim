@@ -20,6 +20,12 @@
 /* 2. Gen1 Astra profiles, virtual camera stack & pure raster/present helpers */
 #include "../common/sim_wire.h"
 #include "../gen1_astra/sim_cam_stack.h"
+#define SIM_CAM_SIM_HOST_TEST 1
+#include "../gen1_astra/cam_sim.h"
+#define SIM_INPUT_HOST_TEST 1
+#include "../gen1_astra/sim_input.h"
+#define SIM_MODEL_BRIDGE_HOST_TEST 1
+#include "../gen1_astra/sim_model_bridge.h"
 #include "../../targets/zve10/harness/model_profile.h"
 #include "../../targets/a7m3/harness/model_profile.h"
 #include "../../targets/a7c/harness/model_profile.h"
@@ -313,6 +319,7 @@ static void test_gen1_profiles(void)
     assert(sim_profile_zve10.owner_vptr == 0xbace80u);
     assert(sim_profile_zve10.open_menu_fn == 0x47de27u);
     assert(sim_profile_zve10.surface_phys_end == 0x28000000u);
+    assert(SIM_ZVE10_GEMINI_FINISH_FN == 0u);
     assert(sim_profile_zve10.view_id_kind == SIM_GEN1_VIEW_ID_NUMERIC);
 
     /* A7M3 */
@@ -664,25 +671,27 @@ static void test_gen1_cam_stack(void)
     assert(pipe(pfd) == 0);
     __sync_lock_test_and_set(&sim_transport_fd, pfd[1]);
 
-    /* CAM_QUERY exact wire format */
+    /* CAM_QUERY exact core wire prefix (allows additive trailing keys) */
     char resp[4096];
+    const char *exp_default =
+        "SIM_CAM_STATE exp_mode=1 iso=0 shutter_num=1 shutter_den=125 aperture_x10=35 ev_x10=0 "
+        "wb_mode=0 wb_kelvin=5500 wb_ab=0 wb_gm=0 style=1 pp=0 "
+        "flash_mode=1 flash_comp_x10=0 flash_ready=1 focal_x10=160 focus_mode=0 focus_dist_cm=200";
     sim_cam_handle_query("");
     read_pipe_all(pfd[0], resp, sizeof resp);
-    assert(strcmp(resp,
-                  "SIM_CAM_STATE exp_mode=1 iso=0 shutter_num=1 shutter_den=125 aperture_x10=35 ev_x10=0 "
-                  "wb_mode=0 wb_kelvin=5500 wb_ab=0 wb_gm=0 style=1 pp=0 "
-                  "flash_mode=1 flash_comp_x10=0 flash_ready=1 focal_x10=160 focus_mode=0 focus_dist_cm=200\n") == 0);
+    assert(strncmp(resp, exp_default, strlen(exp_default)) == 0);
 
     /* CAM_SET all 17 keys + forward-compatible unknown key */
+    const char *exp_set =
+        "SIM_CAM_STATE exp_mode=4 iso=3200 shutter_num=1 shutter_den=500 aperture_x10=56 ev_x10=-10 "
+        "wb_mode=7 wb_kelvin=4200 wb_ab=3 wb_gm=-2 style=11 pp=12 "
+        "flash_mode=2 flash_comp_x10=15 flash_ready=1 focal_x10=350 focus_mode=2 focus_dist_cm=150";
     sim_cam_handle_set(
         "exp_mode=4 iso=3200 shutter_num=1 shutter_den=500 aperture_x10=56 ev_x10=-10 "
         "wb_mode=7 wb_kelvin=4200 wb_ab=3 wb_gm=-2 style=11 pp=12 "
         "flash_mode=2 flash_comp_x10=15 focal_x10=350 focus_mode=2 focus_dist_cm=150 future_knob=99");
     read_pipe_all(pfd[0], resp, sizeof resp);
-    assert(strcmp(resp,
-                  "SIM_CAM_STATE exp_mode=4 iso=3200 shutter_num=1 shutter_den=500 aperture_x10=56 ev_x10=-10 "
-                  "wb_mode=7 wb_kelvin=4200 wb_ab=3 wb_gm=-2 style=11 pp=12 "
-                  "flash_mode=2 flash_comp_x10=15 flash_ready=1 focal_x10=350 focus_mode=2 focus_dist_cm=150\n") == 0);
+    assert(strncmp(resp, exp_set, strlen(exp_set)) == 0);
     assert(sim_cam_get_fw_exp_mode() == SIM_CAM_EXP_M);
 
     /* Clamping out-of-range values (low and high) */
@@ -691,7 +700,7 @@ static void test_gen1_cam_stack(void)
     read_pipe_all(pfd[0], resp, sizeof resp);
     assert(strstr(resp, "exp_mode=4 iso=102400 shutter_num=1 shutter_den=32000 aperture_x10=10 ev_x10=-50") != NULL);
     assert(strstr(resp, "wb_kelvin=2500 wb_ab=9 wb_gm=-9") != NULL);
-    assert(strstr(resp, "flash_mode=5 flash_comp_x10=30 flash_ready=1 focal_x10=6000 focus_mode=2 focus_dist_cm=10\n") != NULL);
+    assert(strstr(resp, "flash_mode=5 flash_comp_x10=30 flash_ready=1 focal_x10=6000 focus_mode=2 focus_dist_cm=10") != NULL);
 
     /* Atomic rejection on malformed CAM_SET (state must remain unchanged) */
     sim_cam_handle_set("iso=400 bad_pair_without_eq");
@@ -750,34 +759,62 @@ static void test_gen1_cam_stack(void)
     read_pipe_all(pfd[0], resp, sizeof resp);
     assert(strcmp(resp, "SIM_CAM_EVENT af_lock locked=0 focus_dist_cm=200\n") == 0);
 
-    /* Physical keys: S2 capture + AUTO/FILL/OFF flash logic */
-    /* AUTO mode at ISO 400 / EV 0 -> no flash */
+    /* Physical keys: S2 capture + AUTO(-1)/FILL/OFF flash logic */
+    /* AUTO mode with charged strobe -> flash_fired=-1 (host AE/luma decides, strobe stays ready) */
     sim_cam_handle_set("flash_mode=1 iso=400 ev_x10=0");
     read_pipe_all(pfd[0], resp, sizeof resp);
     sim_cam_on_key_at(SIM_CAM_KEY_SHUTTER_S2, 1, 3000ull);
     read_pipe_all(pfd[0], resp, sizeof resp);
-    assert(strcmp(resp, "SIM_CAM_EVENT capture flash_fired=0 focal_x10=160 aperture_x10=35 shutter_num=1 shutter_den=125 iso=400\n") == 0);
+    assert(strcmp(resp, "SIM_CAM_EVENT capture flash_fired=-1 focal_x10=160 aperture_x10=35 shutter_num=1 shutter_den=125 iso=400\n") == 0);
+    sim_cam_snapshot(&st);
+    assert(st.shot_count == 1u && st.flash_ready == 1 && st.flash_fired_count == 0u);
 
-    /* AUTO mode at ISO 1600 -> flash fires */
-    sim_cam_handle_set("iso=1600");
+    /* AUTO mode while strobe recharging -> flash_fired=0 */
+    sim_cam_handle_flash_at("test", 3050ull);
     read_pipe_all(pfd[0], resp, sizeof resp);
     sim_cam_on_key_at(SIM_CAM_KEY_SHUTTER_S2, 1, 3100ull);
     read_pipe_all(pfd[0], resp, sizeof resp);
-    assert(strcmp(resp, "SIM_CAM_EVENT capture flash_fired=1 focal_x10=160 aperture_x10=35 shutter_num=1 shutter_den=125 iso=1600\n") == 0);
+    assert(strcmp(resp, "SIM_CAM_EVENT capture flash_fired=0 focal_x10=160 aperture_x10=35 shutter_num=1 shutter_den=125 iso=400\n") == 0);
 
-    /* Immediate S2 while flash recharging -> flash_fired=0 */
-    sim_cam_on_key_at(SIM_CAM_KEY_SHUTTER_S2, 1, 3200ull);
-    read_pipe_all(pfd[0], resp, sizeof resp);
-    assert(strstr(resp, "SIM_CAM_EVENT capture flash_fired=0 ") != NULL);
-
-    /* FILL mode after recycle -> flash fires even at ISO 100 */
+    /* FILL mode after recycle -> flash fires (=1) and discharges strobe */
     sim_cam_handle_set("flash_mode=2 iso=100");
     read_pipe_all(pfd[0], resp, sizeof resp);
     sim_cam_on_key_at(SIM_CAM_KEY_SHUTTER_S2, 1, 4000ull);
     read_pipe_all(pfd[0], resp, sizeof resp);
     assert(strcmp(resp, "SIM_CAM_EVENT capture flash_fired=1 focal_x10=160 aperture_x10=35 shutter_num=1 shutter_den=125 iso=100\n") == 0);
+
+    /* Immediate S2 while flash recharging -> flash_fired=0 */
+    sim_cam_on_key_at(SIM_CAM_KEY_SHUTTER_S2, 1, 4200ull);
+    read_pipe_all(pfd[0], resp, sizeof resp);
+    assert(strstr(resp, "SIM_CAM_EVENT capture flash_fired=0 ") != NULL);
+
+    /* CAM_SHOT_SYNC: updates shot_count & flash recycle without duplicate SIM_CAM_EVENT capture */
+    sim_cam_handle_shot_sync_at("flash_fired=1", 5100ull);
+    read_pipe_all(pfd[0], resp, sizeof resp);
+    assert(strstr(resp, "SIM_CAM_SHOT_SYNC_OK shots=5 flash_ready=0\n") != NULL);
+    assert(strstr(resp, "SIM_CAM_EVENT capture") == NULL);
+
+    sim_cam_handle_shot_sync_at("flash_fired=0", 6000ull);
+    read_pipe_all(pfd[0], resp, sizeof resp);
+    assert(strstr(resp, "SIM_CAM_SHOT_SYNC_OK shots=6 flash_ready=1\n") != NULL);
+    assert(strstr(resp, "SIM_CAM_EVENT capture") == NULL);
+
+    sim_cam_handle_shot_sync_at("bad_token", 6100ull);
+    read_pipe_all(pfd[0], resp, sizeof resp);
+    assert(strcmp(resp, "SIM_ERR bad_cam_shot_sync\n") == 0);
+
     sim_cam_snapshot(&st);
-    assert(st.shot_count == 4u && st.flash_fired_count == 2u);
+    assert(st.shot_count == 6u && st.flash_fired_count == 3u);
+
+    /* Extended fields: shoot_mode, bg_defocus, audio_rec_level, drive_mode, metering_mode, steadyshot */
+    sim_cam_handle_set("shoot_mode=2 bg_defocus=2 af_area=3 touch_af_on=1 touch_af_x=120 touch_af_y=240 "
+                       "no_lens_release=0 audio_rec_level=28 drive_mode=2 metering_mode=3 steadyshot_still=2 steadyshot_movie=2");
+    read_pipe_all(pfd[0], resp, sizeof resp);
+    sim_cam_snapshot(&st);
+    assert(st.shoot_mode == SIM_CAM_SHOOT_SQ && st.bg_defocus == 2 && st.af_area == 3);
+    assert(st.touch_af_on == 1 && st.touch_af_x == 120 && st.touch_af_y == 240);
+    assert(st.no_lens_release == 0 && st.audio_rec_level == 28 && st.drive_mode == 2 && st.metering_mode == 3);
+    assert(st.steadyshot_still == 2 && st.steadyshot_movie == 2);
 
     /* Physical keys: Zoom T (0x15010200, +20) / Zoom W (0x15010210, -20) & [160, 500] clamping */
     assert(SIM_CAM_KEY_ZOOM_T == 0x15010200u && SIM_CAM_KEY_ZOOM_W == 0x15010210u);
@@ -861,13 +898,150 @@ static void test_gemini_subpixel_and_scale(void)
     float pts[8] = {10.5f, 20.25f, 10.5f, 80.25f, 80.5f, 80.25f, 80.5f, 20.25f};
     assert(ui_gemini_quad(&dst, &src, &st, m_id, white, &sr, pts, UI_GEMINI_MULTIPLY) == 0);
 
-    /* 4. Reject invalid negative scale / rotation */
+    /* 4. Reject invalid negative scale / rotation / non-axis-aligned quad */
     float m_neg[16] = {-1.0f,0,0,0, 0,1.0f,0,0, 0,0,1.0f,0, 0,0,0,1.0f};
     float m_rot[16] = {1.0f,0.5f,0,0, 0,1.0f,0,0, 0,0,1.0f,0, 0,0,0,1.0f};
     assert(ui_gemini_rect(&dst, &src, &st, m_neg, white, &sr, &dr, UI_GEMINI_MULTIPLY) != 0);
     assert(ui_gemini_rect(&dst, &src, &st, m_rot, white, &sr, &dr, UI_GEMINI_MULTIPLY) != 0);
+    float pts_skew[8] = {10.0f, 20.0f, 12.0f, 80.0f, 80.0f, 80.0f, 80.0f, 20.0f};
+    assert(ui_gemini_quad(&dst, &src, &st, m_id, white, &sr, pts_skew, UI_GEMINI_MULTIPLY) != 0);
 
-    puts("[PASS] gen1 ui-gemini-raster.h (subpixel, scale, quad, guards)");
+    /* 5. Near-integer 1:1 snap produces exact texel output */
+    memset(dst_buf, 0, sizeof dst_buf);
+    float m_snap[16] = {1.0f,0,0,0, 0,1.0f,0,0, 0,0,1.0f,0, 20.0004f,100.9996f,0,1.0f};
+    assert(ui_gemini_rect(&dst, &src, &st, m_snap, white, &sr, &dr, UI_GEMINI_MULTIPLY) == 0);
+    uint16_t px_snap = 0;
+    memcpy(&px_snap, dst_buf + ui_gemini_offset(&dst, 25u, 101u), 2);
+    assert(px_snap == 0xF00Fu);
+
+    /* 6. Translucent solid fill LUT + 8px Morton tile-row loop matches reference exactly */
+    st.blend_enabled = 1u;
+    const unsigned b_modes[2] = { 0x00170067u, 0x00670067u };
+    const unsigned char tint[4] = { 200u, 80u, 40u, 136u };
+    for (int mi = 0; mi < 2; ++mi) {
+        st.blend = b_modes[mi];
+        unsigned char ref_buf[640u * 480u * 2u];
+        memset(dst_buf, 0, sizeof dst_buf);
+        memset(ref_buf, 0, sizeof ref_buf);
+        /* Seed varied background pixels across head, multiple 8px tiles, and tail */
+        for (unsigned py = 10u; py < 26u; ++py) {
+            for (unsigned px = 5u; px < 35u; ++px) {
+                uint16_t bg = (uint16_t)(((px & 15u) << 12) | ((py & 15u) << 8) | (((px + py) & 15u) << 4) | ((px * 3u) & 15u));
+                size_t off = ui_gemini_offset(&dst, px, py);
+                memcpy(dst_buf + off, &bg, 2);
+                memcpy(ref_buf + off, &bg, 2);
+                ui_gemini_blend_srcover_np((uint16_t *)(void *)(ref_buf + off),
+                                           tint[0], tint[1], tint[2], tint[3], st.blend >> 16);
+            }
+        }
+        struct ui_gemini_rect fill_dr = { 5, 10, 30, 16 };
+        assert(ui_gemini_rect(&dst, NULL, &st, m_id, tint, NULL, &fill_dr, UI_GEMINI_TEXTURE) == 0);
+        for (unsigned py = 10u; py < 26u; ++py) {
+            for (unsigned px = 5u; px < 35u; ++px) {
+                size_t off = ui_gemini_offset(&dst, px, py);
+                assert(memcmp(dst_buf + off, ref_buf + off, 2) == 0);
+            }
+        }
+    }
+    /* Solid sa=0 is no-op; sa=255 is opaque */
+    const unsigned char zero_a[4] = { 255u, 0u, 0u, 0u };
+    const unsigned char full_a[4] = { 0xAAu, 0xBBu, 0xCCu, 0xFFu };
+    struct ui_gemini_rect tiny_dr = { 2, 2, 12, 4 };
+    memset(dst_buf, 0x11, sizeof dst_buf);
+    st.blend = 0x00170067u;
+    assert(ui_gemini_rect(&dst, NULL, &st, m_id, zero_a, NULL, &tiny_dr, UI_GEMINI_TEXTURE) == 0);
+    assert(dst_buf[ui_gemini_offset(&dst, 4u, 3u)] == 0x11u);
+    assert(ui_gemini_rect(&dst, NULL, &st, m_id, full_a, NULL, &tiny_dr, UI_GEMINI_TEXTURE) == 0);
+    uint16_t opq_px = 0;
+    memcpy(&opq_px, dst_buf + ui_gemini_offset(&dst, 4u, 3u), 2);
+    assert(opq_px == 0xABCFu);
+
+    /* 7. Non-1:1 srcover_np / srcover_pm fast paths (nearest & bilinear) + transparent skip */
+    uint16_t *s_alpha = (uint16_t *)src_buf;
+    for (unsigned y = 0; y < 60u; ++y) {
+        for (unsigned x = 0; x < 70u; ++x) {
+            s_alpha[y * 72u + x] = (x < 35u) ? 0xF000u : 0x0F08u; /* left: a=0 with nonzero RGB, right: semi green */
+        }
+    }
+    struct ui_gemini_surface src_nn = {src_buf, sizeof src_buf, 72u, 64u, 144u, 0u, UI_GEMINI_LINEAR, 0u};
+    memset(dst_buf, 0, sizeof dst_buf);
+    uint16_t bg_px = 0x00FFu;
+    for (unsigned py = 0; py < 40u; ++py) {
+        for (unsigned px = 0; px < 100u; ++px) {
+            memcpy(dst_buf + ui_gemini_offset(&dst, px, py), &bg_px, 2);
+        }
+    }
+    float m_nn[16] = {1.25f,0,0,0, 0,0.5f,0,0, 0,0,1.0f,0, 0.5f,0.25f,0,1.0f};
+    st.blend = 0x00170067u;
+    assert(ui_gemini_rect(&dst, &src_nn, &st, m_nn, white, &sr, &dr, UI_GEMINI_MULTIPLY) == 0);
+    uint16_t px_skip = 0, px_blend = 0;
+    memcpy(&px_skip, dst_buf + ui_gemini_offset(&dst, 10u, 10u), 2);
+    memcpy(&px_blend, dst_buf + ui_gemini_offset(&dst, 60u, 10u), 2);
+    assert(px_skip == bg_px); /* transparent source texel skipped */
+    assert(((px_blend >> 8) & 15u) > 0u && ((px_blend >> 4) & 15u) < 15u);
+
+    /* Bilinear srcover_np skips transparent zero-alpha region cleanly */
+    struct ui_gemini_surface src_bl = src_nn;
+    src_bl.filter = 1u;
+    memset(dst_buf, 0, sizeof dst_buf);
+    memcpy(dst_buf + ui_gemini_offset(&dst, 10u, 10u), &bg_px, 2);
+    memcpy(dst_buf + ui_gemini_offset(&dst, 60u, 10u), &bg_px, 2);
+    assert(ui_gemini_rect(&dst, &src_bl, &st, m_nn, white, &sr, &dr, UI_GEMINI_MULTIPLY) == 0);
+    memcpy(&px_skip, dst_buf + ui_gemini_offset(&dst, 10u, 10u), 2);
+    memcpy(&px_blend, dst_buf + ui_gemini_offset(&dst, 60u, 10u), 2);
+    assert(px_skip == bg_px);
+    assert(((px_blend >> 8) & 15u) > 0u);
+
+    /* srcover_pm path */
+    st.blend = 0x00170017u;
+    memset(dst_buf, 0, sizeof dst_buf);
+    assert(ui_gemini_rect(&dst, &src_nn, &st, m_nn, white, &sr, &dr, UI_GEMINI_MULTIPLY) == 0);
+    memcpy(&px_blend, dst_buf + ui_gemini_offset(&dst, 60u, 10u), 2);
+    assert(px_blend != 0u);
+
+    /* A8 alpha=0 under premultiplied srcover_pm must NOT skip (RGB != 0 is additive) */
+    unsigned char a8_buf[16u * 16u];
+    memset(a8_buf, 0, sizeof a8_buf);
+    struct ui_gemini_surface src_a8 = {a8_buf, sizeof a8_buf, 16u, 16u, 16u, 3u, UI_GEMINI_LINEAR, 1u};
+    struct ui_gemini_rect sr_a8 = {0, 0, 16, 16};
+    struct ui_gemini_rect dr_a8 = {0, 0, 16, 16};
+    const unsigned char a8_rgb[4] = { 0xFFu, 0x00u, 0x00u, 0xFFu };
+    float m_a8[16] = {1.5f,0,0,0, 0,1.5f,0,0, 0,0,1.0f,0, 0.25f,0.25f,0,1.0f};
+    st.blend = 0x00170017u;
+    memset(dst_buf, 0, sizeof dst_buf);
+    assert(ui_gemini_rect(&dst, &src_a8, &st, m_a8, a8_rgb, &sr_a8, &dr_a8, UI_GEMINI_ALPHA_MASK) == 0);
+    memcpy(&px_blend, dst_buf + ui_gemini_offset(&dst, 8u, 8u), 2);
+    assert(px_blend == 0xF000u);
+    src_a8.filter = 0u;
+    memset(dst_buf, 0, sizeof dst_buf);
+    assert(ui_gemini_rect(&dst, &src_a8, &st, m_a8, a8_rgb, &sr_a8, &dr_a8, UI_GEMINI_ALPHA_MASK) == 0);
+    memcpy(&px_blend, dst_buf + ui_gemini_offset(&dst, 8u, 8u), 2);
+    assert(px_blend == 0xF000u);
+
+    /* 8. ui_gemini_line (Bresenham + Liang-Barsky clip + affine + NaN reject) */
+    memset(dst_buf, 0, sizeof dst_buf);
+    st.blend_enabled = 0u;
+    const unsigned char red_opaque[4] = { 255u, 0u, 0u, 255u };
+    assert(ui_gemini_line(&dst, &st, m_id, red_opaque, 10.0, 20.0, 50.0, 20.0) == 0);
+    uint16_t lpx = 0;
+    memcpy(&lpx, dst_buf + ui_gemini_offset(&dst, 30u, 20u), 2);
+    assert(lpx == 0xF00Fu);
+    /* Huge offscreen coords clip safely without overflow or hang */
+    assert(ui_gemini_line(&dst, &st, m_id, red_opaque, -1e8, -1e8, 1e8, 1e8) == 0);
+    memcpy(&lpx, dst_buf + ui_gemini_offset(&dst, 0u, 0u), 2);
+    assert(lpx == 0xF00Fu);
+    /* Scissor clips out pixels outside scissor rect */
+    st.scissor_enabled = 1u;
+    st.scissor.x = 100; st.scissor.y = 380; st.scissor.w = 20; st.scissor.h = 20; /* top-origin y=[80,100) */
+    memset(dst_buf, 0, sizeof dst_buf);
+    assert(ui_gemini_line(&dst, &st, m_id, red_opaque, 0.0, 90.0, 200.0, 90.0) == 0);
+    memcpy(&lpx, dst_buf + ui_gemini_offset(&dst, 50u, 90u), 2);
+    assert(lpx == 0u);
+    memcpy(&lpx, dst_buf + ui_gemini_offset(&dst, 110u, 90u), 2);
+    assert(lpx == 0xF00Fu);
+    assert(ui_gemini_line(&dst, &st, m_id, red_opaque, NAN, 0.0, 10.0, 10.0) == -5);
+
+    puts("[PASS] gen1 ui-gemini-raster.h (subpixel, scale, LUT, line, quad, guards)");
 }
 
 static void test_gpe_range_clear(void)
@@ -911,6 +1085,286 @@ static void test_gpe_range_clear(void)
     puts("[PASS] gen1 ui-present.h (general GPE range clear & guards)");
 }
 
+static void test_gen1_fsys_glob_and_dcf_pb(void)
+{
+    /* Wildcard glob matching */
+    assert(sim_fsys_glob_match("*.JPG", "DSC00001.JPG") == 1);
+    assert(sim_fsys_glob_match("*.JPG", "dsc00002.jpg") == 1);
+    assert(sim_fsys_glob_match("*.JPG", "DSC00001.PNG") == 0);
+    assert(sim_fsys_glob_match("*.*", "DSC00001.JPG") == 1);
+    assert(sim_fsys_glob_match("*.*", "100MSDCF") == 1);
+    assert(sim_fsys_glob_match("*", "100MSDCF") == 1);
+    assert(sim_fsys_glob_match("DSC0000?.JPG", "DSC00009.JPG") == 1);
+    assert(sim_fsys_glob_match("DSC0000?.JPG", "DSC00010.JPG") == 0);
+    /* Dotfiles and .simtmp must ALWAYS be skipped */
+    assert(sim_fsys_glob_match("*", ".") == 0);
+    assert(sim_fsys_glob_match("*", "..") == 0);
+    assert(sim_fsys_glob_match("*", ".hidden") == 0);
+    assert(sim_fsys_glob_match("*", "DSC00001.JPG.simtmp") == 0);
+    assert(sim_fsys_glob_match("*.JPG", ".DSC00001.JPG") == 0);
+
+    /* Real temp directory: sorted Fsys_FindFirst/Next + DCF photo scanner + SIM_PB_EVENT */
+    char tdir[] = "/tmp/sim_sd_test_XXXXXX";
+    assert(mkdtemp(tdir) != NULL);
+    char d_dcim[320], d_100[320], d_101[320], fpath[384];
+    snprintf(d_dcim, sizeof d_dcim, "%s/DCIM", tdir);
+    snprintf(d_100, sizeof d_100, "%s/DCIM/100MSDCF", tdir);
+    snprintf(d_101, sizeof d_101, "%s/DCIM/101MSDCF", tdir);
+    assert(mkdir(d_dcim, 0755) == 0);
+    assert(mkdir(d_100, 0755) == 0);
+    assert(mkdir(d_101, 0755) == 0);
+
+    const char *files[] = {
+        "DCIM/100MSDCF/DSC00003.JPG",
+        "DCIM/100MSDCF/DSC00001.JPG",
+        "DCIM/100MSDCF/DSC00002.jpg",
+        "DCIM/100MSDCF/.hidden.JPG",
+        "DCIM/100MSDCF/DSC00004.JPG.simtmp",
+        "DCIM/100MSDCF/NOTES.TXT",
+        "DCIM/101MSDCF/DSC00001.JPG",
+    };
+    for (size_t i = 0; i < sizeof files / sizeof files[0]; ++i) {
+        snprintf(fpath, sizeof fpath, "%s/%s", tdir, files[i]);
+        int fd = open(fpath, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        assert(fd >= 0);
+        const char *body = "JPEGDATA1234";
+        assert(write(fd, body, strlen(body)) == (ssize_t)strlen(body));
+        close(fd);
+    }
+
+    /* Fsys_FindFirst with *.JPG wildcard -> sorted 3 entries in 100MSDCF */
+    unsigned char fi[64];
+    assert(sim_fsys_find_first_in_root(tdir, "B:\\DCIM\\100MSDCF\\*.JPG", 0u, fi) == 0);
+    assert(strcmp(*(const char **)(fi + 0), "DSC00001.JPG") == 0);
+    uint64_t fsz = 0;
+    memcpy(&fsz, fi + 8, sizeof fsz);
+    assert(fsz == 12ull && fi[38] == 0x20u);
+    assert(sim_fsys_find_next(fi) == 0);
+    assert(strcmp(*(const char **)(fi + 0), "DSC00002.jpg") == 0);
+    assert(sim_fsys_find_next(fi) == 0);
+    assert(strcmp(*(const char **)(fi + 0), "DSC00003.JPG") == 0);
+    assert(sim_fsys_find_next(fi) == -1);
+
+    /* DCF photo scanner + playback open/step/close wire events */
+    int pfd[2];
+    assert(pipe(pfd) == 0);
+    __sync_lock_test_and_set(&sim_transport_fd, pfd[1]);
+
+    sim_pb_state_t pb;
+    memset(&pb, 0, sizeof pb);
+    assert(sim_pb_open(&pb, tdir) == 4);
+    assert(pb.active == 1 && pb.index == 3);
+    assert(strcmp(pb.photos[0].rel_path, "DCIM/100MSDCF/DSC00001.JPG") == 0);
+    assert(strcmp(pb.photos[1].rel_path, "DCIM/100MSDCF/DSC00002.jpg") == 0);
+    assert(strcmp(pb.photos[2].rel_path, "DCIM/100MSDCF/DSC00003.JPG") == 0);
+    assert(strcmp(pb.photos[3].rel_path, "DCIM/101MSDCF/DSC00001.JPG") == 0);
+    assert(pb.photos[3].folder_num == 101u && pb.photos[3].file_num == 1u);
+
+    char resp[1024];
+    read_pipe_all(pfd[0], resp, sizeof resp);
+    assert(strcmp(resp, "SIM_PB_EVENT open idx=4 total=4 path=DCIM/101MSDCF/DSC00001.JPG\n") == 0);
+
+    /* Next wraps 4 -> 1; Prev wraps 1 -> 4 */
+    assert(sim_pb_step(&pb, +1) == 0);
+    read_pipe_all(pfd[0], resp, sizeof resp);
+    assert(strcmp(resp, "SIM_PB_EVENT show idx=1 total=4 path=DCIM/100MSDCF/DSC00001.JPG\n") == 0);
+
+    assert(sim_pb_step(&pb, -1) == 3);
+    read_pipe_all(pfd[0], resp, sizeof resp);
+    assert(strcmp(resp, "SIM_PB_EVENT show idx=4 total=4 path=DCIM/101MSDCF/DSC00001.JPG\n") == 0);
+
+    sim_pb_close(&pb);
+    read_pipe_all(pfd[0], resp, sizeof resp);
+    assert(strcmp(resp, "SIM_PB_EVENT close\n") == 0);
+    /* Second close is a no-op */
+    sim_pb_close(&pb);
+    read_pipe_all(pfd[0], resp, sizeof resp);
+    assert(resp[0] == '\0');
+
+    __sync_lock_test_and_set(&sim_transport_fd, -1);
+    close(pfd[0]);
+    close(pfd[1]);
+
+    for (size_t i = 0; i < sizeof files / sizeof files[0]; ++i) {
+        snprintf(fpath, sizeof fpath, "%s/%s", tdir, files[i]);
+        (void)unlink(fpath);
+    }
+    (void)rmdir(d_100);
+    (void)rmdir(d_101);
+    (void)rmdir(d_dcim);
+    (void)rmdir(tdir);
+
+    puts("[PASS] gen1 cam_sim.h glob + DCF playback scanner");
+}
+
+static void test_gen1_ladders_shootmode_and_evq(void)
+{
+    /* 1. ISO 1/3-stop ladder (AUTO=58, 40..102400 <-> 7..41; viewUnified2.so:0xd70258) */
+    assert(sim_iso_to_model(0) == 58);
+    assert(sim_iso_from_model(58) == 0);
+    assert(sim_iso_to_model(40) == 7 && sim_iso_from_model(7) == 40);
+    assert(sim_iso_to_model(100) == 11 && sim_iso_from_model(11) == 100);
+    assert(sim_iso_to_model(400) == 17 && sim_iso_from_model(17) == 400);
+    assert(sim_iso_to_model(800) == 20 && sim_iso_from_model(20) == 800);
+    assert(sim_iso_to_model(3200) == 26 && sim_iso_from_model(26) == 3200);
+    assert(sim_iso_to_model(6400) == 29 && sim_iso_from_model(29) == 6400);
+    assert(sim_iso_to_model(51200) == 38 && sim_iso_from_model(38) == 51200);
+    assert(sim_iso_to_model(102400) == 41 && sim_iso_from_model(41) == 102400);
+    assert(sim_iso_to_model(204800) == 41);
+
+    /* Backup key 0x010708bf exposure dial mapping (AUTO=1, P=2, A=3, S=4, M=5) */
+    assert(sim_exp_mode_to_bkup_val(SIM_CAM_EXP_AUTO) == 0x01u);
+    assert(sim_exp_mode_to_bkup_val(SIM_CAM_EXP_P) == 0x02u);
+    assert(sim_exp_mode_to_bkup_val(SIM_CAM_EXP_A) == 0x03u);
+    assert(sim_exp_mode_to_bkup_val(SIM_CAM_EXP_S) == 0x04u);
+    assert(sim_exp_mode_to_bkup_val(SIM_CAM_EXP_M) == 0x05u);
+
+    /* 2. Aperture 1/3-stop ladder + [open_ap, min_ap] clamping */
+    assert(sim_step_aperture_x10(35, +1, 350, 2200) == 40);
+    assert(sim_step_aperture_x10(35, -1, 350, 2200) == 35);  /* clamped to open F3.5 */
+    assert(sim_step_aperture_x10(220, +1, 350, 2200) == 220); /* clamped to min F22 */
+    assert(sim_step_aperture_x10(28, -1, 140, 1600) == 25);
+
+    /* 3. Shutter 1/3-stop ladder (slowest 30s -> fastest 1/4000s) */
+    int sn = 0, sd = 0;
+    sim_step_shutter(1, 125, +1, &sn, &sd);
+    assert(sn == 1 && sd == 160);
+    sim_step_shutter(1, 125, -1, &sn, &sd);
+    assert(sn == 1 && sd == 100);
+    sim_step_shutter(1, 4000, +5, &sn, &sd);
+    assert(sn == 1 && sd == 4000);
+    sim_step_shutter(30, 1, -5, &sn, &sd);
+    assert(sn == 30 && sd == 1);
+
+    /* 4. EV & Flash Comp 1/3-stop step conversions + Flash/Focus FW mappings */
+    assert(sim_ev_x10_to_steps(0) == 0 && sim_steps_to_ev_x10(0) == 0);
+    assert(sim_ev_x10_to_steps(10) == 3 && sim_steps_to_ev_x10(3) == 10);
+    assert(sim_ev_x10_to_steps(-10) == -3 && sim_steps_to_ev_x10(-3) == -10);
+    assert(sim_ev_x10_to_steps(3) == 1 && sim_steps_to_ev_x10(1) == 3);
+    assert(sim_ev_x10_to_steps(-7) == -2 && sim_steps_to_ev_x10(-2) == -7);
+
+    for (int fm = SIM_CAM_FLASH_OFF; fm <= SIM_CAM_FLASH_WIRELESS; ++fm) {
+        assert(sim_flash_mode_from_fw(sim_flash_mode_to_fw(fm)) == fm);
+    }
+    for (int f = 0; f <= 3; ++f) {
+        int fw_f = 0, fw_af = 0;
+        sim_focus_mode_to_fw(f, &fw_f, &fw_af);
+        assert(sim_focus_mode_from_fw(1, fw_f, 1, fw_af) == f);
+    }
+
+    /* 5. shoot_mode -> firmware exposure mode mapping (Still 1..4, Movie 0x1b..0x1e, S&Q 0x3e..0x41) */
+    assert(sim_cam_fw_exp_mode_for_shoot(SIM_CAM_SHOOT_STILL, SIM_CAM_EXP_P) == 1);
+    assert(sim_cam_fw_exp_mode_for_shoot(SIM_CAM_SHOOT_STILL, SIM_CAM_EXP_M) == 4);
+    assert(sim_cam_fw_exp_mode_for_shoot(SIM_CAM_SHOOT_MOVIE, SIM_CAM_EXP_P) == 0x1b);
+    assert(sim_cam_fw_exp_mode_for_shoot(SIM_CAM_SHOOT_MOVIE, SIM_CAM_EXP_M) == 0x1e);
+    assert(sim_cam_fw_exp_mode_for_shoot(SIM_CAM_SHOOT_SQ, SIM_CAM_EXP_P) == 0x3e);
+    assert(sim_cam_fw_exp_mode_for_shoot(SIM_CAM_SHOOT_SQ, SIM_CAM_EXP_M) == 0x41);
+    int sm = -1, em = -1;
+    assert(sim_cam_exp_mode_from_fw_raw(0x1d, &sm, &em) == 1 && sm == SIM_CAM_SHOOT_MOVIE && em == SIM_CAM_EXP_S);
+    assert(sim_cam_exp_mode_from_fw_raw(0x41, &sm, &em) == 1 && sm == SIM_CAM_SHOOT_SQ && em == SIM_CAM_EXP_M);
+    assert(sim_cam_exp_mode_from_fw_raw(0x16, &sm, &em) == 1 && sm == SIM_CAM_SHOOT_STILL && em == SIM_CAM_EXP_A);
+
+    /* 6. DataService buffer packing (DM_DATAID 0, 1, 2, 4, 5) */
+    sim_cam_state_t st = sim_cam_state_defaults;
+    st.aperture_x10 = 56;
+    st.shutter_num = 1;
+    st.shutter_den = 500;
+    st.ev_x10 = -10;
+    st.af_locked = 1;
+    st.focal_x10 = 330;
+    unsigned char ds[64];
+    uint16_t u16 = 0;
+    assert(sim_ds_fill_buf(0, ds, sizeof ds, &st) == 32);
+    memcpy(&u16, ds + 0x00, 2); assert(u16 == 560u);
+    memcpy(&u16, ds + 0x06, 2); assert(u16 == 350u);
+    memcpy(&u16, ds + 0x08, 2); assert(u16 == 2200u);
+    memcpy(&u16, ds + 0x0a, 2); assert(u16 == 1u);
+    assert(sim_ds_fill_buf(1, ds, sizeof ds, &st) == 32);
+    memcpy(&u16, ds + 0x00, 2); assert(u16 == 1u);
+    memcpy(&u16, ds + 0x02, 2); assert(u16 == 500u);
+    memcpy(&u16, ds + 0x0e, 2); assert(u16 == 1u);
+    assert(sim_ds_fill_buf(2, ds, sizeof ds, &st) == 32);
+    memcpy(&u16, ds + 0x02, 2); assert(u16 == 2u);
+    assert((int8_t)ds[0x07] == -3);
+    memcpy(&u16, ds + 0x0a, 2); assert(u16 == 2u);
+    assert(sim_ds_fill_buf(4, ds, sizeof ds, &st) == 64);
+    assert(ds[0x00] == 1u && ds[0x1e] == 1u && ds[0x2b] == 0u);
+    memcpy(&u16, ds + 0x14, 2); assert(u16 == 50u);
+
+    /* 7. Thumb-2 prologue decoder safety checks */
+    const uint8_t clean_t2[12] = {0x2d,0xe9,0xf0,0x41, 0x84,0xb0, 0x05,0x46, 0x00,0xaf, 0x00,0xbf};
+    int ldr_off = -1;
+    assert(sim_thumb_decode_prologue_len(clean_t2, 8u, &ldr_off) == 8 && ldr_off == -1);
+    const uint8_t branch_t2[8] = {0xf0,0xb5, 0x00,0xf0,0x10,0xb8, 0x00,0xbf}; /* push + b.w */
+    assert(sim_thumb_decode_prologue_len(branch_t2, 8u, &ldr_off) == -1);
+
+    /* 8. sim_evq 256-slot capacity + consecutive touch-move coalescing + overflow */
+    sim_evq_ring_t q;
+    memset(&q, 0, sizeof q);
+    sim_infra_ev_t down_pkt, move1, move2, up_pkt;
+    memset(&down_pkt, 0, sizeof down_pkt);
+    memset(&move1, 0, sizeof move1);
+    memset(&move2, 0, sizeof move2);
+    memset(&up_pkt, 0, sizeof up_pkt);
+    down_pkt.w0 = 0x11013001u; down_pkt.w1 = 0x00100020u; down_pkt.w2 = 1u;
+    move1.w0    = 0x11013001u; move1.w1    = 0x00300040u; move1.w2    = SIM_TP_MOVE_STATUS;
+    move2.w0    = 0x11013001u; move2.w1    = 0x00500060u; move2.w2    = SIM_TP_MOVE_STATUS;
+    up_pkt.w0   = 0x11013001u; up_pkt.w1   = 0x00500060u; up_pkt.w3   = 1u;
+
+    assert(sim_evq_ring_push(&q, 1, NULL, &down_pkt) == 1);
+    assert(sim_evq_ring_push(&q, 1, NULL, &move1) == 1);
+    assert(sim_evq_ring_push(&q, 1, NULL, &move2) == 2); /* coalesced into move1 slot! */
+    assert(sim_evq_ring_push(&q, 1, NULL, &up_pkt) == 1);
+
+    sim_queued_ev_t out;
+    assert(sim_evq_ring_pop(&q, &out) == 1 && out.pkt.w2 == 1u);
+    assert(sim_evq_ring_pop(&q, &out) == 1 && out.pkt.w2 == SIM_TP_MOVE_STATUS && out.pkt.w1 == 0x00500060u);
+    assert(sim_evq_ring_pop(&q, &out) == 1 && out.pkt.w3 == 1u);
+    assert(sim_evq_ring_pop(&q, &out) == 0);
+
+    /* Fill all 255 usable slots of 256-slot ring, then verify overflow returns -1 */
+    for (unsigned i = 0; i < SIM_EVQ_CAP - 1u; ++i) {
+        down_pkt.w1 = i;
+        assert(sim_evq_ring_push(&q, 0, NULL, &down_pkt) == 1);
+    }
+    assert(sim_evq_ring_push(&q, 0, NULL, &down_pkt) == -1);
+
+    /* 9. Auto-repeat key whitelist (arrows + zoom only; never shutter/movie/menu/c1/c2) */
+    assert(sim_is_repeatable_key(0x15010050u) == 1); /* UP */
+    assert(sim_is_repeatable_key(0x15010060u) == 1); /* DOWN */
+    assert(sim_is_repeatable_key(0x15010070u) == 1); /* RIGHT */
+    assert(sim_is_repeatable_key(0x15010080u) == 1); /* LEFT */
+    assert(sim_is_repeatable_key(SIM_CAM_KEY_ZOOM_T) == 1);
+    assert(sim_is_repeatable_key(SIM_CAM_KEY_ZOOM_W) == 1);
+    assert(sim_is_repeatable_key(SIM_CAM_KEY_SHUTTER_S1) == 0);
+    assert(sim_is_repeatable_key(SIM_CAM_KEY_SHUTTER_S2) == 0);
+    assert(sim_is_repeatable_key(SIM_CAM_KEY_MOVIE) == 0);
+    assert(sim_is_repeatable_key(0x150100F0u) == 0); /* MENU */
+    assert(sim_is_repeatable_key(0x15010310u) == 0); /* C1 */
+    assert(sim_is_repeatable_key(0x150100E0u) == 0); /* C2 */
+
+    /* 10. Held-key repeat & watchdog poll() timeout helpers */
+    assert(SIM_KEY_REPEAT_DELAY == 500ull);
+    assert(SIM_KEY_REPEAT_PERIOD == 150ull);
+    assert(sim_held_key_remaining_ms(0u, 1000ull, 500ull) == -1);
+    assert(sim_held_key_remaining_ms(0x15010070u, 1000ull, 500ull) == 500);
+    assert(sim_held_key_remaining_ms(0x15010070u, 1000ull, 1000ull) == 0);
+    assert(sim_held_key_remaining_ms(0x15010070u, 1000ull, 1200ull) == 0);
+    assert(sim_held_key_remaining_ms(0x15010070u, 200000ull, 0ull) == 60000);
+    assert(sim_min_nonneg_timeout(-1, -1) == -1);
+    assert(sim_min_nonneg_timeout(-1, 30) == 30);
+    assert(sim_min_nonneg_timeout(30, -1) == 30);
+    assert(sim_min_nonneg_timeout(0, 30) == 0);
+    assert(sim_min_nonneg_timeout(150, 30) == 30);
+    assert(sim_min_nonneg_timeout(12, 30) == 12);
+    assert(sim_transport_poll_timeout_ms(-1, -1) == SIM_TRANSPORT_IDLE_POLL_MS);
+    assert(sim_transport_poll_timeout_ms(-1, 30) == 30);
+    assert(sim_transport_poll_timeout_ms(120, -1) == 120);
+    assert(sim_transport_poll_timeout_ms(0, 30) == 0);
+
+    puts("[PASS] gen1 ladders, shoot_mode, DataService, Thumb-2 decoder & evq coalescing");
+}
+
 int main(void)
 {
     test_frame_dec();
@@ -920,6 +1374,8 @@ int main(void)
     test_gen2_bridge_and_agent();
     test_gen3_bridge_and_agent();
     test_gen1_cam_stack();
+    test_gen1_fsys_glob_and_dcf_pb();
+    test_gen1_ladders_shootmode_and_evq();
     test_gemini_subpixel_and_scale();
     test_gpe_range_clear();
     puts("TEST_C_HARNESS_PASS");

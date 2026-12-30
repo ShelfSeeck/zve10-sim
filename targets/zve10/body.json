@@ -49,7 +49,7 @@
       "id": "c1",
       "type": "momentary",
       "shape": "circle",
-      "code": "0x150102A0",
+      "code": "0x15010310",
       "shortcut": "c",
       "label": "C1",
       "title": "C1 (C)",
@@ -72,8 +72,8 @@
       "s1_code": "0x15010020",
       "s2_code": "0x15010030",
       "shortcut": " ",
-      "label": "快门 S1 / Shift+点击 S2",
-      "title": "快门 S1 / Shift S2",
+      "label": "快门 (点击拍摄 S1+S2 / Alt 半按 S1)",
+      "title": "快门 (点击拍摄 S1+S2 / Alt 半按 S1)",
       "rect": { "left": 76.17, "top": 36.30, "width": 7.23, "height": 12.67 }
     },
     {
@@ -115,7 +115,7 @@
       "code": "0x15010100",
       "shortcut": "f",
       "label": "Fn",
-      "title": "Fn (F · 长按调色盘)",
+      "title": "Fn (F)",
       "rect": { "left": 71.97, "top": 34.25, "width": 5.66, "height": 10.68 }
     },
     {
@@ -175,7 +175,7 @@
       "code": "0x15010040",
       "shortcut": "Enter",
       "label": "确定",
-      "title": "确定 (Enter · 长按模式拨盘)",
+      "title": "确定 (Enter)",
       "rect": { "left": 77.44, "top": 57.64, "width": 5.86, "height": 11.05 }
     },
     {

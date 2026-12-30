@@ -35,13 +35,12 @@
 
     <!-- Minimal Flat Borderless Control Strip -->
     <div class="strip-wrap">
-      <div class="flat-row" id="model-row" role="tablist" aria-label="可用相机机型"></div>
+      <div class="flat-row" id="model-row" role="group" aria-label="可用相机机型"></div>
 
       <div class="flat-row">
-        <button type="button" class="flat-btn" id="btn-swipe-drawer">左缘滑入</button>
-        <button type="button" class="flat-btn" data-long-key="0x15010100" data-hold-ms="650">长按Fn</button>
-        <button type="button" class="flat-btn" data-long-key="0x15010040" data-hold-ms="600">长按确定</button>
-        <button type="button" class="flat-btn" data-key="0x15010020">快门S1</button>
+        <button type="button" class="flat-btn" data-long-key="FN" data-hold-ms="650">长按Fn</button>
+        <button type="button" class="flat-btn" data-long-key="ENTER" data-hold-ms="600">长按确定</button>
+        <button type="button" class="flat-btn" data-key="SHUTTER_S1">快门S1</button>
         <button type="button" class="flat-btn" data-dial="wheel" data-delta="-1">拨轮-</button>
         <button type="button" class="flat-btn" data-dial="wheel" data-delta="1">拨轮+</button>
         <button type="button" class="flat-btn" data-dial="top" data-delta="-1">顶盘-</button>
@@ -94,6 +93,7 @@
       <div class="logs-drawer" id="logs-drawer" hidden>
         <div class="log-flags" id="log-status-grid">
           <span class="flag-pill" data-flag="init">init:0</span>
+          <span class="flag-pill" data-flag="initdone">initdone:0</span>
           <span class="flag-pill" data-flag="menu">menu:0</span>
           <span class="flag-pill" data-flag="fn">fn:0</span>
           <span class="flag-pill" data-flag="qn">qn:0</span>
@@ -101,6 +101,7 @@
           <span class="flag-pill" data-flag="ufb">ufb:0</span>
           <span class="flag-pill" data-flag="wb">wb:0</span>
           <span class="flag-pill" data-flag="pb">pb:0</span>
+          <span class="metric-text" id="logs-error" hidden></span>
         </div>
         <div class="log-cols">
           <pre class="log-box" id="plugin-log-box"></pre>
@@ -206,8 +207,9 @@
             <option value="220">F22</option>
           </select>
           <label class="cam-label" for="cam-ev">EV</label>
-          <input type="range" id="cam-ev" class="flat-range" min="-3" max="3" step="0.3" value="0">
+          <input type="range" id="cam-ev" class="flat-range" min="-5" max="5" step="0.1" value="0">
           <span id="cam-ev-val" class="cam-val">0.0</span>
+          <span id="cam-ae-readout" class="metric-text"></span>
         </div>
 
         <div class="flat-row">
@@ -219,8 +221,8 @@
             <option value="sel2470gm">sel2470gm (24-70mm)</option>
           </select>
           <label class="cam-label" for="cam-focal">焦距</label>
-          <input type="range" id="cam-focal" class="flat-range" min="16" max="70" step="1" value="24">
-          <span id="cam-focal-val" class="cam-val">24mm</span>
+          <input type="range" id="cam-focal" class="flat-range" min="16" max="50" step="1" value="16">
+          <span id="cam-focal-val" class="cam-val">16mm</span>
           <label class="cam-label" for="cam-focus-mode">对焦</label>
           <select id="cam-focus-mode" class="flat-select">
             <option value="af-s" selected>AF-S</option>
@@ -293,16 +295,22 @@
         <div class="flat-row">
           <label class="cam-label" for="cam-contrast">对比</label>
           <input type="range" id="cam-contrast" class="flat-range flat-range-xs" min="-9" max="9" step="1" value="0">
+          <span id="cam-contrast-val" class="cam-val">0</span>
           <label class="cam-label" for="cam-saturation">饱和</label>
           <input type="range" id="cam-saturation" class="flat-range flat-range-xs" min="-9" max="9" step="1" value="0">
+          <span id="cam-saturation-val" class="cam-val">0</span>
           <label class="cam-label" for="cam-highlights">高光</label>
           <input type="range" id="cam-highlights" class="flat-range flat-range-xs" min="-9" max="9" step="1" value="0">
+          <span id="cam-highlights-val" class="cam-val">0</span>
           <label class="cam-label" for="cam-shadows">阴影</label>
           <input type="range" id="cam-shadows" class="flat-range flat-range-xs" min="-9" max="9" step="1" value="0">
+          <span id="cam-shadows-val" class="cam-val">0</span>
           <label class="cam-label" for="cam-fade">褪色</label>
           <input type="range" id="cam-fade" class="flat-range flat-range-xs" min="0" max="9" step="1" value="0">
+          <span id="cam-fade-val" class="cam-val">0</span>
           <label class="cam-label" for="cam-grain">颗粒</label>
           <input type="range" id="cam-grain" class="flat-range flat-range-xs" min="0" max="5" step="1" value="0">
+          <span id="cam-grain-val" class="cam-val">0</span>
           <input type="text" id="cam-lut-path" class="flat-input flat-input-sm" placeholder=".cube LUT 路径" autocomplete="off">
           <button type="button" class="flat-btn" id="btn-cam-lut-load">加载LUT</button>
           <button type="button" class="flat-btn" id="btn-cam-lut-clear">清除LUT</button>

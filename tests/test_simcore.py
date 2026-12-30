@@ -162,6 +162,94 @@ class HostNandPersistenceTests(unittest.TestCase):
             self.assertEqual(warns, [])
             self.assertEqual((nand / "setting" / "mode" / "dmode").read_text(encoding="utf-8"), "3p\n")
 
+            # Verify seed_sd_dir created DCIM/100MSDCF/DSC00001.JPG (not DSC09999.JPG) with EXIF 2.3
+            from PIL import Image
+            seed_jpg = nand / "sd" / "DCIM" / "100MSDCF" / "DSC00001.JPG"
+            self.assertTrue(seed_jpg.is_file())
+            self.assertFalse((nand / "sd" / "DCIM" / "100MSDCF" / "DSC09999.JPG").exists())
+            with Image.open(seed_jpg) as sim_im:
+                exif = sim_im.getexif()
+                self.assertEqual(exif.get(0x010F), "SONY")
+                self.assertEqual(exif.get(0x0110), "ILCE-ZV-E10")
+                sub = exif.get_ifd(0x8769)
+                self.assertEqual(sub[0x9000], b"0232")
+                self.assertIn(0xA432, sub)
+
+            # .sd_overlay_manifest.json tracks and cleans unmodified overlay files while preserving DCIM/
+            ov1 = tmp / "ov1"
+            (ov1 / "APP").mkdir(parents=True)
+            (ov1 / "APP" / "unmod.bin").write_bytes(b"ov1")
+            (ov1 / "APP" / "edited.bin").write_bytes(b"orig")
+            (ov1 / "DCIM" / "100MSDCF").mkdir(parents=True)
+            (ov1 / "DCIM" / "100MSDCF" / "DSC00009.JPG").write_bytes(b"\xff\xd8\xff\xd9")
+            ensure_nand_dir(lang="jp", force_reset=False, sd_overlay=str(ov1), nand_dir=nand)
+            manifest_p = nand / ".sd_overlay_manifest.json"
+            self.assertTrue(manifest_p.is_file())
+            (nand / "sd" / "APP" / "edited.bin").write_bytes(b"user-edited")
+            ensure_nand_dir(lang="jp", force_reset=False, sd_overlay=None, nand_dir=nand)
+            self.assertFalse((nand / "sd" / "APP" / "unmod.bin").exists())
+            self.assertEqual((nand / "sd" / "APP" / "edited.bin").read_bytes(), b"user-edited")
+            self.assertTrue((nand / "sd" / "DCIM" / "100MSDCF" / "DSC00009.JPG").is_file())
+            self.assertFalse(manifest_p.exists())
+
+            # stage_initramfs enables Backup_save=1
+            from scripts.stage_initramfs import DEFAULT_KMODS
+            self.assertIn("/usr/kmod/backup.ko Backup_load=1 Backup_save=1", DEFAULT_KMODS)
+
+            # Backup.bin/Backup.bak persist and host-captured DCIM files survive sync_from_guest
+            host_only_jpg = nand / "sd" / "DCIM" / "100MSDCF" / "DSC00010.JPG"
+            host_only_jpg.write_bytes(b"host-jpg")
+            cfg_buf = io.BytesIO()
+            with tarfile.open(fileobj=cfg_buf, mode="w") as tf:
+                for rel_name, payload_b in (
+                    ("setting/mode/dmode", b"3p\n"),
+                    ("setting/Backup.bin", b"saved-backup-bin"),
+                    ("setting/Backup.bak", b"saved-backup-bak"),
+                ):
+                    ti = tarfile.TarInfo(rel_name)
+                    ti.size = len(payload_b)
+                    ti.mode = 0o644
+                    tf.addfile(ti, io.BytesIO(payload_b))
+
+            class _DiffRpc(_FakeRpc):
+                def __init__(self, cfg_tar: bytes, data_tar: bytes) -> None:
+                    super().__init__(cfg_tar, data_tar)
+                    self.pulled: list[str] = []
+
+                def exec_sh(self, cmd: str, timeout: float = 15.0) -> dict:
+                    del timeout
+                    self.cmds.append(cmd)
+                    if "for d in mnt/sd/DCIM/*" in cmd:
+                        assert "find " not in cmd
+                        return {
+                            "returncode": 0,
+                            "stdout": (
+                                "-rw-r--r-- 1 0 0 8 Jan 1 12:00 mnt/sd/DCIM/100MSDCF/DSC00010.JPG\n"
+                                "-rw-r--r-- 1 0 0 9 Jan 1 12:00 mnt/sd/DCIM/100MSDCF/DSC00011.JPG\n"
+                            ),
+                            "stderr": "",
+                        }
+                    return {"returncode": 0, "stdout": "", "stderr": ""}
+
+                def get_file(self, remote: str, timeout: float = 60.0) -> bytes:
+                    if remote == "/mnt/sd/DCIM/100MSDCF/DSC00011.JPG":
+                        self.pulled.append(remote)
+                        return b"guest-jpg"
+                    if remote == "/mnt/sd/DCIM/100MSDCF/DSC00010.JPG":
+                        self.pulled.append(remote)
+                        return b"should-skip"
+                    return super().get_file(remote, timeout=timeout)
+
+            diff_rpc = _DiffRpc(cfg_buf.getvalue(), buf.getvalue())
+            warns = []
+            sm.sync_from_guest(diff_rpc, log_cb=warns.append)
+            self.assertEqual(warns, [])
+            self.assertEqual((nand / "setting" / "Backup.bin").read_bytes(), b"saved-backup-bin")
+            self.assertEqual((nand / "setting" / "Backup.bak").read_bytes(), b"saved-backup-bak")
+            self.assertEqual(host_only_jpg.read_bytes(), b"host-jpg")
+            self.assertEqual((nand / "sd" / "DCIM" / "100MSDCF" / "DSC00011.JPG").read_bytes(), b"guest-jpg")
+            self.assertEqual(diff_rpc.pulled, ["/mnt/sd/DCIM/100MSDCF/DSC00011.JPG"])
+
             # Unresponsive guest aborts immediately on first TimeoutError (no cascading wait)
             class _TimeoutRpc:
                 def __init__(self) -> None:
@@ -390,6 +478,64 @@ class FramePipelineTests(unittest.TestCase):
         self.assertEqual(seq, 1)
         self.assertTrue(jpg.startswith(b"\xff\xd8"))
 
+    def test_recompose_releases_cond_and_skips_stale_publish(self) -> None:
+        from scripts import liveview_compose as lvc
+        from simcore.target_base import CapturedFrame
+
+        class _SeqSrc:
+            name = "mem"
+            requires_hint = False
+
+            def __init__(self, frame: CapturedFrame) -> None:
+                self.frame = frame
+
+            def read_frame(self, phys: int, pages: list[tuple[int, int, int]]) -> CapturedFrame:
+                del phys, pages
+                return self.frame
+
+            def reset(self) -> None:
+                pass
+
+        f1 = CapturedFrame(data=b"\x00\x00" * (64 * 48), width=64, height=48, pixel_format="rgba4444", source="mem", seq=1)
+        f2 = CapturedFrame(data=b"\x0f\xf0" * (64 * 48), width=64, height=48, pixel_format="rgba4444", source="mem", seq=2)
+        src = _SeqSrc(f1)
+        pipe = FramePipeline(sources=[src], width=64, height=48)
+        self.assertTrue(pipe.capture_once("raw_black"))
+
+        entered = threading.Event()
+        release = threading.Event()
+        orig_compose = lvc.compose_raw_to_jpeg
+
+        def _slow_compose(*args, **kwargs):
+            if not entered.is_set():
+                entered.set()
+                release.wait(timeout=2.0)
+                return b"\xff\xd8STALE\xff\xd9"
+            return orig_compose(*args, **kwargs)
+
+        lvc.compose_raw_to_jpeg = _slow_compose  # type: ignore[assignment]
+        try:
+            t = threading.Thread(target=pipe.recompose, args=("raw_black",), daemon=True)
+            t.start()
+            self.assertTrue(entered.wait(timeout=1.0))
+
+            # Readers & newer capture_once must proceed without blocking on _cond.
+            t0 = time.monotonic()
+            _jpg_mid, _seq_mid = pipe.get_jpeg(True, "raw_black")
+            src.frame = f2
+            self.assertTrue(pipe.capture_once("raw_black"))
+            seq_after_cap = pipe.frame_seq
+            self.assertLess(time.monotonic() - t0, 0.25)
+
+            # Release stale recompose and confirm it does not clobber the newer frame.
+            release.set()
+            t.join(timeout=2.0)
+            jpg_final, seq_final = pipe.get_jpeg(True, "raw_black")
+            self.assertEqual(seq_final, seq_after_cap)
+            self.assertNotIn(b"STALE", jpg_final)
+        finally:
+            lvc.compose_raw_to_jpeg = orig_compose  # type: ignore[assignment]
+
 
 class FacadeAndHttpTests(unittest.TestCase):
     def _post(self, url: str, body: bytes, ctype: str = "application/json") -> tuple[int, dict]:
@@ -505,6 +651,7 @@ class FacadeAndHttpTests(unittest.TestCase):
                     if not chunk:
                         break
                     buf += chunk
+            self.assertIn(b"Content-Type: image/jpeg\r\n", buf)
             self.assertGreaterEqual(buf.count(b"Content-Type: image/jpeg\r\n"), 2)
             self.assertLess(time.monotonic() - t0, 0.8)
             self.assertIn(b"\xff\xd8", buf)
@@ -513,6 +660,139 @@ class FacadeAndHttpTests(unittest.TestCase):
             facade._pipeline.notify_all()
             srv.shutdown()
             srv.server_close()
+
+    def test_mjpeg_subsequent_single_frame_flush_and_keepalive(self) -> None:
+        import http.client
+
+        facade = SimFacade([ProfileConfig(id="stock", label="原厂")], BootOptions())
+        facade.powered = True
+        facade.ready = True
+        facade.booting = False
+        srv = FastHTTPServer(("127.0.0.1", 0), make_handler(facade))
+        port = srv.server_address[1]
+        th = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
+        th.start()
+        try:
+            # Verify HTTP/1.1 keep-alive reuses the same TCP connection for JSON responses
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3.0)
+            conn.request("GET", "/api/state")
+            r1 = conn.getresponse()
+            _ = r1.read()
+            sock1 = conn.sock
+            self.assertEqual(r1.status, 200)
+            self.assertEqual(r1.getheader("Connection", "").lower(), "keep-alive")
+            conn.request("GET", "/api/state")
+            r2 = conn.getresponse()
+            _ = r2.read()
+            self.assertEqual(r2.status, 200)
+            self.assertIs(conn.sock, sock1)
+            conn.request("GET", "/favicon.ico")
+            r3 = conn.getresponse()
+            _ = r3.read()
+            self.assertEqual(r3.status, 204)
+            self.assertIsNone(r3.getheader("Content-Type"))
+            self.assertIsNone(r3.getheader("Content-Length"))
+            conn.request("GET", "/api/state", headers={"Connection": "keep-alive, close"})
+            r4 = conn.getresponse()
+            _ = r4.read()
+            self.assertEqual(r4.status, 200)
+            self.assertEqual(r4.getheader("Connection", "").lower(), "close")
+            conn.close()
+
+            # Verify /api/stream flushes a 50ms duplicate commit part after a LATER single-frame update too
+            sock = socket.create_connection(("127.0.0.1", port), timeout=2.0)
+            sock.settimeout(0.2)
+            sock.sendall(b"GET /api/stream HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            data = bytearray()
+            t0 = time.monotonic()
+            while data.count(b"Content-Type: image/jpeg\r\n") < 2 and (time.monotonic() - t0) < 0.8:
+                try:
+                    chunk = sock.recv(65536)
+                    if not chunk:
+                        break
+                    data.extend(chunk)
+                except socket.timeout:
+                    continue
+            self.assertGreaterEqual(data.count(b"Content-Type: image/jpeg\r\n"), 2)
+
+            # Drain briefly and trigger a single new frame (seq 0 -> 1)
+            with facade._pipeline._cond:
+                facade._pipeline.frame_seq += 1
+                new_seq = facade._pipeline.frame_seq
+                facade._pipeline._cond.notify_all()
+            marker = f"X-Frame-Seq: {new_seq}\r\n".encode()
+            t1 = time.monotonic()
+            while data.count(marker) < 2 and (time.monotonic() - t1) < 0.6:
+                try:
+                    chunk = sock.recv(65536)
+                    if not chunk:
+                        break
+                    data.extend(chunk)
+                except socket.timeout:
+                    continue
+            self.assertGreaterEqual(data.count(marker), 2)
+            self.assertLess(time.monotonic() - t1, 0.5)
+            sock.close()
+        finally:
+            facade._stop_all = True
+            facade._pipeline.notify_all()
+            srv.shutdown()
+            srv.server_close()
+
+    def test_preflight_cache_and_nonblocking_logs(self) -> None:
+        from collections import deque
+
+        facade = SimFacade(
+            [ProfileConfig(id="stock", label="原厂")],
+            BootOptions(plugin_log="/tmp/fake_plugin.log"),
+        )
+        calls = 0
+        orig_pf = facade._resource_manager.preflight
+
+        def _counting_pf(manifest, overrides=None):
+            nonlocal calls
+            calls += 1
+            return orig_pf(manifest, overrides=overrides)
+
+        facade._resource_manager.preflight = _counting_pf  # type: ignore[method-assign]
+        t1 = facade.list_targets()
+        first_calls = calls
+        self.assertGreater(first_calls, 0)
+        t2 = facade.list_targets()
+        self.assertEqual(len(t1), len(t2))
+        self.assertEqual(calls, first_calls)  # 15s cache hit
+
+        facade.run_doctor()
+        facade.list_targets()
+        self.assertGreater(calls, first_calls)  # invalidated by run_doctor
+
+        # Non-blocking GET /api/logs preserves cached lines even when guest RPC hangs
+        facade.ready = True
+        facade.plugin_log_lines = deque(["cached-ok"], maxlen=300)
+        facade._serial.is_connected = lambda: True  # type: ignore[method-assign]
+        started = threading.Event()
+        release = threading.Event()
+
+        def _hang_send(*_a, **_kw):
+            started.set()
+            release.wait(timeout=2.0)
+            return None
+
+        facade._serial.send_cmd = _hang_send  # type: ignore[method-assign]
+        t0 = time.monotonic()
+        logs = facade.get_logs()
+        self.assertLess(time.monotonic() - t0, 0.15)
+        self.assertEqual(logs["plugin_log"], ["cached-ok"])
+        self.assertTrue(started.wait(timeout=1.0))
+        # Cached line stays intact while background fetch is blocked
+        self.assertEqual(list(facade.plugin_log_lines), ["cached-ok"])
+        release.set()
+        deadline = time.monotonic() + 1.0
+        while facade._log_fetch_inflight and time.monotonic() < deadline:
+            time.sleep(0.005)
+        self.assertFalse(facade._log_fetch_inflight)
+        self.assertEqual(list(facade.plugin_log_lines), ["cached-ok"])
+        facade._stop_all = True
 
     def test_serial_bus_auto_escapes_kernel_exception_monitor(self) -> None:
         import socket
@@ -574,9 +854,45 @@ class FacadeAndHttpTests(unittest.TestCase):
         bus = SerialBus()
         bus.send_cmd = lambda cmd, **kw: sent.append(cmd) or "OK"  # type: ignore[method-assign]
         ib = InputBridge(bus, FramePipeline(), is_powered=lambda: True, get_state=lambda: {"ok": True})
+        self.assertEqual(ib.exp_mode, 1)
+        self.assertEqual(ib.mode_dial, "P")
         ib.send_dial("wheel", 999)
         ib.send_dial("dial", -999)
         self.assertEqual(sent, ["DIAL wheel 32", "DIAL dial -32"])
+        sent.clear()
+        orig_sleep = time.sleep
+        time.sleep = lambda _s: None  # type: ignore[assignment]
+        try:
+            ib.send_key("0x15010200", action="long", hold_ms=520)
+        finally:
+            time.sleep = orig_sleep  # type: ignore[assignment]
+        self.assertEqual(sent[0], "KEYIN 0x15010200 press")
+        self.assertIn("KEYIN 0x15010200 repeat", sent)
+        self.assertEqual(sent[-1], "KEYIN 0x15010200 release")
+        from simcore.gen_adapters import Gen1AstraAdapter
+        from simcore.target_base import TargetManifest
+        sent.clear()
+        g1 = Gen1AstraAdapter(
+            TargetManifest.from_dict(
+                {
+                    "id": "zve10",
+                    "name": "Sony ZV-E10",
+                    "model_code": "ILCE-ZV-E10",
+                    "generation": "gen1_astra",
+                    "soc": "CXD90045",
+                    "arch": "armv7",
+                    "firmware": "2.03",
+                }
+            )
+        )
+        time.sleep = lambda _s: None  # type: ignore[assignment]
+        try:
+            g1.send_key("0x15010200", "long", 520, bus)
+        finally:
+            time.sleep = orig_sleep  # type: ignore[assignment]
+        self.assertEqual(sent[0], "KEYIN 0x15010200 press")
+        self.assertIn("KEYIN 0x15010200 repeat", sent)
+        self.assertEqual(sent[-1], "KEYIN 0x15010200 release")
         with self.assertRaises(ValueError):
             ib.send_key("0x1\nREBOOT")
 
@@ -669,6 +985,40 @@ class FacadeAndHttpTests(unittest.TestCase):
             self.assertFalse((initramfs / "setting").exists())
             self.assertTrue((initramfs / "etc").is_dir())
             self.assertFalse(manifest.exists())
+
+    def test_serial_bus_strips_leading_and_trailing_cr(self) -> None:
+        bus = SerialBus()
+        seen: list[str] = []
+        bus.set_fallback(lambda line, gen: seen.append(line) or False)
+        bus.dispatch_line("\rSIM_CAM_OBJ patched=2\r", 1)
+        self.assertEqual(seen, ["SIM_CAM_OBJ patched=2"])
+
+        with tempfile.TemporaryDirectory(prefix="zve10_ser_cr_") as td:
+            sock_path = Path(td) / "ser.sock"
+            srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            srv.bind(str(sock_path))
+            srv.listen(1)
+            seen.clear()
+            done = threading.Event()
+
+            def _on_line(line: str, gen: int) -> bool:
+                del gen
+                seen.append(line)
+                if line == "SIM_CAM_OBJ patched=2":
+                    done.set()
+                return False
+
+            bus.set_fallback(_on_line)
+            bus.attach(1, sock_path)
+            conn, _ = srv.accept()
+            try:
+                conn.sendall(b"[ulogio] noise \n\rSIM_CAM_OBJ patched=2\n")
+                self.assertTrue(done.wait(timeout=2.0))
+                self.assertIn("SIM_CAM_OBJ patched=2", seen)
+            finally:
+                conn.close()
+                bus.shutdown()
+                srv.close()
 
 
 if __name__ == "__main__":

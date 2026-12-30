@@ -207,6 +207,58 @@ static inline void ui_gemini_blend_srcover_pm(uint16_t *dst_ptr, unsigned sr, un
     *dst_ptr = ui_pack_4444(or_, og, ob, oa);
 }
 
+static inline void ui_gemini_blend_fast(uint16_t *dp, unsigned r, unsigned g, unsigned b, unsigned a,
+                                        const struct ui_gemini_state *state,
+                                        int is_opaque_write, int is_srcover_np, int is_srcover_pm,
+                                        unsigned b_rgb, unsigned b_a)
+{
+    if (is_opaque_write) {
+        *dp = ui_pack_4444(r, g, b, a);
+    } else if (is_srcover_np) {
+        ui_gemini_blend_srcover_np(dp, r, g, b, a, b_a);
+    } else if (is_srcover_pm) {
+        ui_gemini_blend_srcover_pm(dp, r, g, b, a);
+    } else {
+        unsigned c[4] = {r, g, b, a};
+        ui_gemini_blend_generic(dp, c, state, b_rgb, b_a);
+    }
+}
+
+static inline uint16_t ui_gemini_lut_blend_px(uint16_t dv, const uint16_t lr[16],
+                                              const uint16_t lg[16], const uint16_t lb[16],
+                                              const uint16_t la[16])
+{
+    return (uint16_t)(lr[(dv >> 12) & 15u] | lg[(dv >> 8) & 15u] |
+                      lb[(dv >> 4) & 15u]  | la[dv & 15u]);
+}
+
+static inline int ui_gemini_clip_line(double *x0, double *y0, double *x1, double *y1,
+                                      double xmin, double ymin, double xmax, double ymax)
+{
+    double dx = *x1 - *x0, dy = *y1 - *y0;
+    double t0 = 0.0, t1 = 1.0;
+    const double p[4] = {-dx, dx, -dy, dy};
+    const double q[4] = {*x0 - xmin, xmax - *x0, *y0 - ymin, ymax - *y0};
+    for (int i = 0; i < 4; ++i) {
+        if (p[i] == 0.0) {
+            if (q[i] < 0.0) return 0;
+        } else {
+            double r = q[i] / p[i];
+            if (p[i] < 0.0) {
+                if (r > t1) return 0;
+                if (r > t0) t0 = r;
+            } else {
+                if (r < t0) return 0;
+                if (r < t1) t1 = r;
+            }
+        }
+    }
+    double nx0 = *x0 + t0 * dx, ny0 = *y0 + t0 * dy;
+    double nx1 = *x0 + t1 * dx, ny1 = *y0 + t1 * dy;
+    *x0 = nx0; *y0 = ny0; *x1 = nx1; *y1 = ny1;
+    return 1;
+}
+
 static inline int ui_gemini_draw(struct ui_gemini_surface *dst,
                                  const struct ui_gemini_surface *src,
                                  const struct ui_gemini_state *state,
@@ -292,15 +344,60 @@ static inline int ui_gemini_draw(struct ui_gemini_surface *dst,
         }
         if (state->blend_enabled && state->rgb_write && state->alpha_write &&
             b_rgb == 0x0067u && (b_a == 0x0017u || b_a == 0x0067u)) {
-            if (sc[3] == 0u) return 0;
+            const unsigned sa = sc[3];
+            if (sa == 0u) return 0;
+            if (sa == 255u) {
+                const uint16_t opq = ui_pack_4444(sc[0], sc[1], sc[2], 255u);
+                for (int py = y0; py < y1; ++py) {
+                    uint16_t *drow = dst16 + ui_gemini_row_base_px(dst, (unsigned)py);
+                    if (dst_linear) {
+                        for (int px = x0; px < x1; ++px) drow[px] = opq;
+                    } else {
+                        for (int px = x0; px < x1; ++px) drow[ui_morton_x_px((unsigned)px)] = opq;
+                    }
+                }
+                return 0;
+            }
+            const unsigned inv = 255u - sa;
+            const unsigned sr_a = sc[0] * sa, sg_a = sc[1] * sa, sb_a = sc[2] * sa;
+            const unsigned sa_t = (b_a == 0x0017u) ? (sa * 255u) : (sa * sa);
+            uint16_t lut_r[16], lut_g[16], lut_b[16], lut_a[16];
+            for (unsigned d4 = 0; d4 < 16u; ++d4) {
+                unsigned di = (d4 * 17u) * inv;
+                lut_r[d4] = (uint16_t)((ui_div255(sr_a + di) >> 4) << 12);
+                lut_g[d4] = (uint16_t)((ui_div255(sg_a + di) >> 4) << 8);
+                lut_b[d4] = (uint16_t)((ui_div255(sb_a + di) >> 4) << 4);
+                lut_a[d4] = (uint16_t)(ui_div255(sa_t + di) >> 4);
+            }
             for (int py = y0; py < y1; ++py) {
                 uint16_t *drow = dst16 + ui_gemini_row_base_px(dst, (unsigned)py);
                 if (dst_linear) {
                     for (int px = x0; px < x1; ++px)
-                        ui_gemini_blend_srcover_np(drow + px, sc[0], sc[1], sc[2], sc[3], b_a);
+                        drow[px] = ui_gemini_lut_blend_px(drow[px], lut_r, lut_g, lut_b, lut_a);
                 } else {
-                    for (int px = x0; px < x1; ++px)
-                        ui_gemini_blend_srcover_np(drow + ui_morton_x_px((unsigned)px), sc[0], sc[1], sc[2], sc[3], b_a);
+                    unsigned px = (unsigned)x0, end_x = (unsigned)x1;
+                    while (px < end_x && (px & 7u)) {
+                        uint16_t *dp = drow + ui_morton_x_px(px);
+                        *dp = ui_gemini_lut_blend_px(*dp, lut_r, lut_g, lut_b, lut_a);
+                        ++px;
+                    }
+                    while (px + 8u <= end_x) {
+                        uint16_t *tp = drow + ((px >> 3) << 6);
+                        tp[0]  = ui_gemini_lut_blend_px(tp[0],  lut_r, lut_g, lut_b, lut_a);
+                        tp[1]  = ui_gemini_lut_blend_px(tp[1],  lut_r, lut_g, lut_b, lut_a);
+                        tp[4]  = ui_gemini_lut_blend_px(tp[4],  lut_r, lut_g, lut_b, lut_a);
+                        tp[5]  = ui_gemini_lut_blend_px(tp[5],  lut_r, lut_g, lut_b, lut_a);
+                        tp[16] = ui_gemini_lut_blend_px(tp[16], lut_r, lut_g, lut_b, lut_a);
+                        tp[17] = ui_gemini_lut_blend_px(tp[17], lut_r, lut_g, lut_b, lut_a);
+                        tp[20] = ui_gemini_lut_blend_px(tp[20], lut_r, lut_g, lut_b, lut_a);
+                        tp[21] = ui_gemini_lut_blend_px(tp[21], lut_r, lut_g, lut_b, lut_a);
+                        px += 8u;
+                    }
+                    while (px < end_x) {
+                        uint16_t *dp = drow + ui_morton_x_px(px);
+                        *dp = ui_gemini_lut_blend_px(*dp, lut_r, lut_g, lut_b, lut_a);
+                        ++px;
+                    }
                 }
             }
             return 0;
@@ -315,9 +412,11 @@ static inline int ui_gemini_draw(struct ui_gemini_surface *dst,
         return 0;
     }
 
-    const int i_left = (int)left, i_top = (int)top;
-    const int is_1to1 = (left == (double)i_left) && (top == (double)i_top) &&
-                        ((right - left) == (double)sr->w) && ((bottom - top) == (double)sr->h);
+    const double rw = right - left, rh = bottom - top;
+    const double r_left = floor(left + 0.5), r_top = floor(top + 0.5);
+    const int i_left = (int)r_left, i_top = (int)r_top;
+    const int is_1to1 = (fabs(left - r_left) < 1e-3) && (fabs(top - r_top) < 1e-3) &&
+                        (fabs(rw - (double)sr->w) < 1e-3) && (fabs(rh - (double)sr->h) < 1e-3);
     const int src_linear = (src->layout == UI_GEMINI_LINEAR);
     const int color_white = (color[0] == 255u && color[1] == 255u && color[2] == 255u && color[3] == 255u);
     const int is_srcover_np = (state->blend_enabled && state->rgb_write && state->alpha_write &&
@@ -438,7 +537,8 @@ static inline int ui_gemini_draw(struct ui_gemini_surface *dst,
         return 0;
     }
 
-    const double rw = right - left, rh = bottom - top;
+    if (mode == UI_GEMINI_ALPHA_MASK && color[3] == 0u && is_srcover_np) return 0;
+
     const int64_t du = (int64_t)(((double)sr->w / rw) * 65536.0);
     const int64_t dv = (int64_t)(((double)sr->h / rh) * 65536.0);
     const int64_t u_start = (int64_t)((((double)x0 + 0.5 - left) / rw) * (double)sr->w * 65536.0);
@@ -461,28 +561,35 @@ static inline int ui_gemini_draw(struct ui_gemini_surface *dst,
                 if (ix >= sr->w) ix = sr->w - 1;
                 unsigned sx_u = (unsigned)(sr->x + ix);
                 size_t si = sy_base + (src_linear ? (size_t)sx_u : ui_morton_x_px(sx_u));
-                unsigned c[4];
+                unsigned r, g, b, a;
                 if (src->format == 0) {
                     unsigned sv = ((const uint16_t *)src->pixels)[si];
-                    c[0] = ((sv >> 12) & 15u) * 17u;
-                    c[1] = ((sv >> 8)  & 15u) * 17u;
-                    c[2] = ((sv >> 4)  & 15u) * 17u;
-                    c[3] = (sv         & 15u) * 17u;
+                    unsigned a4 = sv & 15u;
+                    if (is_srcover_np && a4 == 0u) continue;
+                    if (is_srcover_pm && sv == 0u) continue;
+                    r = ((sv >> 12) & 15u) * 17u;
+                    g = ((sv >> 8)  & 15u) * 17u;
+                    b = ((sv >> 4)  & 15u) * 17u;
+                    a = a4 * 17u;
                 } else {
-                    c[0] = c[1] = c[2] = 255u;
-                    c[3] = src->pixels[si];
+                    unsigned ma = src->pixels[si];
+                    if (ma == 0u && is_srcover_np) continue;
+                    r = g = b = 255u;
+                    a = ma;
                 }
                 if (mode == UI_GEMINI_ALPHA_MASK) {
-                    c[0] = color[0]; c[1] = color[1]; c[2] = color[2];
-                    c[3] = ui_div255(c[3] * color[3]);
+                    r = color[0]; g = color[1]; b = color[2];
+                    a = (color[3] == 255u) ? a : ui_div255(a * color[3]);
                 } else if (mode == UI_GEMINI_MULTIPLY && !color_white) {
-                    c[0] = ui_div255(c[0] * color[0]);
-                    c[1] = ui_div255(c[1] * color[1]);
-                    c[2] = ui_div255(c[2] * color[2]);
-                    c[3] = ui_div255(c[3] * color[3]);
+                    r = ui_div255(r * color[0]);
+                    g = ui_div255(g * color[1]);
+                    b = ui_div255(b * color[2]);
+                    a = ui_div255(a * color[3]);
                 }
+                if (is_srcover_np && a == 0u) continue;
+                if (is_srcover_pm && a == 0u && (r | g | b) == 0u) continue;
                 uint16_t *dp = dst_linear ? (drow + px) : (drow + ui_morton_x_px((unsigned)px));
-                ui_gemini_blend_generic(dp, c, state, b_rgb, b_a);
+                ui_gemini_blend_fast(dp, r, g, b, a, state, is_opaque_write, is_srcover_np, is_srcover_pm, b_rgb, b_a);
             }
         } else {
             int64_t ty_fp = ((int64_t)sr->y << 16) + v_fp - 32768;
@@ -502,40 +609,44 @@ static inline int ui_gemini_draw(struct ui_gemini_surface *dst,
                 int sx1 = (lx + 1) < 0 ? 0 : ((lx + 1) > max_sx ? max_sx : (lx + 1));
                 size_t ox0 = src_linear ? (size_t)sx0 : ui_morton_x_px((unsigned)sx0);
                 size_t ox1 = src_linear ? (size_t)sx1 : ui_morton_x_px((unsigned)sx1);
-                unsigned c[4];
+                unsigned r, g, b, a;
                 if (src->format == 0) {
                     const uint16_t *s16 = (const uint16_t *)src->pixels;
                     unsigned v00 = s16[row0 + ox0], v10 = s16[row0 + ox1];
                     unsigned v01 = s16[row1 + ox0], v11 = s16[row1 + ox1];
-                    if ((v00 | v10 | v01 | v11) == 0u && (is_srcover_np || is_srcover_pm)) continue;
+                    unsigned vor = v00 | v10 | v01 | v11;
+                    if (is_srcover_np && (vor & 15u) == 0u) continue;
+                    if (is_srcover_pm && vor == 0u) continue;
                     unsigned w00 = ifx * ify, w10 = fx * ify, w01 = ifx * fy, w11 = fx * fy;
-                    c[0] = ((((v00 >> 12) & 15u) * w00 + ((v10 >> 12) & 15u) * w10 +
-                             ((v01 >> 12) & 15u) * w01 + ((v11 >> 12) & 15u) * w11) * 17u + 32768u) >> 16;
-                    c[1] = ((((v00 >> 8)  & 15u) * w00 + ((v10 >> 8)  & 15u) * w10 +
-                             ((v01 >> 8)  & 15u) * w01 + ((v11 >> 8)  & 15u) * w11) * 17u + 32768u) >> 16;
-                    c[2] = ((((v00 >> 4)  & 15u) * w00 + ((v10 >> 4)  & 15u) * w10 +
-                             ((v01 >> 4)  & 15u) * w01 + ((v11 >> 4)  & 15u) * w11) * 17u + 32768u) >> 16;
-                    c[3] = (((v00         & 15u) * w00 + (v10         & 15u) * w10 +
-                             (v01         & 15u) * w01 + (v11         & 15u) * w11) * 17u + 32768u) >> 16;
+                    r = ((((v00 >> 12) & 15u) * w00 + ((v10 >> 12) & 15u) * w10 +
+                          ((v01 >> 12) & 15u) * w01 + ((v11 >> 12) & 15u) * w11) * 17u + 32768u) >> 16;
+                    g = ((((v00 >> 8)  & 15u) * w00 + ((v10 >> 8)  & 15u) * w10 +
+                          ((v01 >> 8)  & 15u) * w01 + ((v11 >> 8)  & 15u) * w11) * 17u + 32768u) >> 16;
+                    b = ((((v00 >> 4)  & 15u) * w00 + ((v10 >> 4)  & 15u) * w10 +
+                          ((v01 >> 4)  & 15u) * w01 + ((v11 >> 4)  & 15u) * w11) * 17u + 32768u) >> 16;
+                    a = (((v00         & 15u) * w00 + (v10         & 15u) * w10 +
+                          (v01         & 15u) * w01 + (v11         & 15u) * w11) * 17u + 32768u) >> 16;
                 } else {
                     unsigned a00 = src->pixels[row0 + ox0], a10 = src->pixels[row0 + ox1];
                     unsigned a01 = src->pixels[row1 + ox0], a11 = src->pixels[row1 + ox1];
                     if ((a00 | a10 | a01 | a11) == 0u && is_srcover_np) continue;
                     unsigned w00 = ifx * ify, w10 = fx * ify, w01 = ifx * fy, w11 = fx * fy;
-                    c[0] = c[1] = c[2] = 255u;
-                    c[3] = (a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11 + 32768u) >> 16;
+                    r = g = b = 255u;
+                    a = (a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11 + 32768u) >> 16;
                 }
                 if (mode == UI_GEMINI_ALPHA_MASK) {
-                    c[0] = color[0]; c[1] = color[1]; c[2] = color[2];
-                    c[3] = ui_div255(c[3] * color[3]);
+                    r = color[0]; g = color[1]; b = color[2];
+                    a = (color[3] == 255u) ? a : ui_div255(a * color[3]);
                 } else if (mode == UI_GEMINI_MULTIPLY && !color_white) {
-                    c[0] = ui_div255(c[0] * color[0]);
-                    c[1] = ui_div255(c[1] * color[1]);
-                    c[2] = ui_div255(c[2] * color[2]);
-                    c[3] = ui_div255(c[3] * color[3]);
+                    r = ui_div255(r * color[0]);
+                    g = ui_div255(g * color[1]);
+                    b = ui_div255(b * color[2]);
+                    a = ui_div255(a * color[3]);
                 }
+                if (is_srcover_np && a == 0u) continue;
+                if (is_srcover_pm && a == 0u && (r | g | b) == 0u) continue;
                 uint16_t *dp = dst_linear ? (drow + px) : (drow + ui_morton_x_px((unsigned)px));
-                ui_gemini_blend_generic(dp, c, state, b_rgb, b_a);
+                ui_gemini_blend_fast(dp, r, g, b, a, state, is_opaque_write, is_srcover_np, is_srcover_pm, b_rgb, b_a);
             }
         }
     }
@@ -566,6 +677,82 @@ static inline int ui_gemini_quad(struct ui_gemini_surface *dst,
     return ui_gemini_draw(dst, src, state, matrix, color, sr, mode,
                           points[0], points[1], (double)points[6] - points[0],
                           (double)points[3] - points[1]);
+}
+
+static inline int ui_gemini_line(struct ui_gemini_surface *dst,
+                                 const struct ui_gemini_state *state,
+                                 const float matrix[16], const unsigned char color[4],
+                                 double x0_in, double y0_in, double x1_in, double y1_in)
+{
+    ui_morton_ensure_lut();
+    size_t ds;
+    if (ui_gemini_span(dst, &ds) || dst->format != 0 || !state || !matrix || !color ||
+        !isfinite(x0_in) || !isfinite(y0_in) || !isfinite(x1_in) || !isfinite(y1_in) ||
+        state->viewport.w <= 0 || state->viewport.h <= 0 ||
+        state->blend_enabled > 1 || state->scissor_enabled > 1 ||
+        state->rgb_write > 1 || state->alpha_write > 1 ||
+        !ui_gemini_blend_valid(state->blend & 65535u) ||
+        !ui_gemini_blend_valid(state->blend >> 16) ||
+        (state->scissor_enabled && (state->scissor.w < 0 || state->scissor.h < 0))) return -5;
+    for (unsigned i = 0; i < 16; ++i) if (!isfinite(matrix[i])) return -5;
+
+    int cx = state->viewport.x, cy = state->viewport.y;
+    int cr = cx + state->viewport.w, cb = cy + state->viewport.h;
+    if (state->scissor_enabled) {
+        int sx = state->scissor.x, sy = (int)dst->height - state->scissor.y - state->scissor.h;
+        int srgt = sx + state->scissor.w, sbot = sy + state->scissor.h;
+        if (cx < sx) cx = sx;
+        if (cy < sy) cy = sy;
+        if (cr > srgt) cr = srgt;
+        if (cb > sbot) cb = sbot;
+    }
+    if (cx < 0) cx = 0;
+    if (cy < 0) cy = 0;
+    if (cr > (int)dst->width) cr = (int)dst->width;
+    if (cb > (int)dst->height) cb = (int)dst->height;
+    if (cx >= cr || cy >= cb) return 0;
+
+    double fx0 = x0_in * matrix[0] + y0_in * matrix[4] + matrix[12] + state->viewport.x;
+    double fy0 = x0_in * matrix[1] + y0_in * matrix[5] + matrix[13] + state->viewport.y;
+    double fx1 = x1_in * matrix[0] + y1_in * matrix[4] + matrix[12] + state->viewport.x;
+    double fy1 = x1_in * matrix[1] + y1_in * matrix[5] + matrix[13] + state->viewport.y;
+    if (!isfinite(fx0) || !isfinite(fy0) || !isfinite(fx1) || !isfinite(fy1)) return -5;
+    if (!ui_gemini_clip_line(&fx0, &fy0, &fx1, &fy1,
+                             (double)cx, (double)cy, (double)(cr - 1), (double)(cb - 1))) {
+        return 0;
+    }
+
+    int ix0 = (int)floor(fx0 + 0.5), iy0 = (int)floor(fy0 + 0.5);
+    int ix1 = (int)floor(fx1 + 0.5), iy1 = (int)floor(fy1 + 0.5);
+    int dx = ix1 >= ix0 ? (ix1 - ix0) : (ix0 - ix1);
+    int sx = ix0 < ix1 ? 1 : -1;
+    int dy = iy1 >= iy0 ? (iy0 - iy1) : (iy1 - iy0); /* negative */
+    int sy = iy0 < iy1 ? 1 : -1;
+    int err = dx + dy;
+
+    const unsigned b_rgb = state->blend & 0xFFFFu;
+    const unsigned b_a   = state->blend >> 16;
+    const int is_srcover_np = (state->blend_enabled && state->rgb_write && state->alpha_write &&
+                               b_rgb == 0x0067u && (b_a == 0x0017u || b_a == 0x0067u));
+    const int is_srcover_pm = (state->blend_enabled && state->rgb_write && state->alpha_write &&
+                               b_rgb == 0x0017u && b_a == 0x0017u);
+    const int is_opaque_write = (!state->blend_enabled && state->rgb_write && state->alpha_write);
+    const int dst_linear = (dst->layout == UI_GEMINI_LINEAR);
+    uint16_t *dst16 = (uint16_t *)dst->pixels;
+
+    for (;;) {
+        if (ix0 >= cx && ix0 < cr && iy0 >= cy && iy0 < cb) {
+            uint16_t *drow = dst16 + ui_gemini_row_base_px(dst, (unsigned)iy0);
+            uint16_t *dp = dst_linear ? (drow + ix0) : (drow + ui_morton_x_px((unsigned)ix0));
+            ui_gemini_blend_fast(dp, color[0], color[1], color[2], color[3], state,
+                                 is_opaque_write, is_srcover_np, is_srcover_pm, b_rgb, b_a);
+        }
+        if (ix0 == ix1 && iy0 == iy1) break;
+        int e2 = err * 2;
+        if (e2 >= dy) { err += dy; ix0 += sx; }
+        if (e2 <= dx) { err += dx; iy0 += sy; }
+    }
+    return 0;
 }
 
 static inline int ui_slow_clear_pixels(unsigned char *pixels, size_t span, const uint32_t scissor[4])

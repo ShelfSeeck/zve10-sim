@@ -10,6 +10,26 @@ from .serial_bus import SerialBus
 from .target_base import CameraTargetAdapter
 
 
+def send_uart_key_event(serial: Any, code: str, action: str, hold_ms: int) -> None:
+    """Emit UART KEYIN press/repeat/release sequence for short and long presses."""
+    if action == "long":
+        serial.send_cmd(f"KEYIN {code} press")
+        total_s = max(0.05, min(10.0, hold_ms / 1000.0))
+        if total_s > 0.35:
+            time.sleep(0.35)
+            elapsed = 0.35
+            while elapsed < total_s:
+                serial.send_cmd(f"KEYIN {code} repeat")
+                step = min(0.12, total_s - elapsed)
+                time.sleep(step)
+                elapsed += step
+        else:
+            time.sleep(total_s)
+        serial.send_cmd(f"KEYIN {code} release")
+    else:
+        serial.send_cmd(f"KEYIN {code} {action}")
+
+
 class InputBridge:
     def __init__(
         self,
@@ -34,7 +54,7 @@ class InputBridge:
         self.exp_mode = 1
         self.temp_box_raw = 650
         self.temp_batt_f = 95
-        self.mode_dial = "M"
+        self.mode_dial = "P"
         self.still_movie_sq = "still"
         self.sd_inserted = False
 
@@ -62,12 +82,7 @@ class InputBridge:
         adapter = self._adapter()
         if adapter is not None:
             return adapter.send_key(code=code, action=action, hold_ms=hold_ms, serial=self._serial)
-        if action == "long":
-            self._serial.send_cmd(f"KEYIN {code} press")
-            time.sleep(max(0.05, min(10.0, hold_ms / 1000.0)))
-            self._serial.send_cmd(f"KEYIN {code} release")
-        else:
-            self._serial.send_cmd(f"KEYIN {code} {action}")
+        send_uart_key_event(self._serial, code, action, hold_ms)
         return {"ok": True}
 
     def send_dial(self, target: str = "wheel", delta: int = 1) -> dict[str, Any]:

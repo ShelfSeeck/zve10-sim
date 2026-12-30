@@ -15,8 +15,9 @@ from .camera_isp import (
     CubeLut3D,
     apply_zoom_crop,
     build_exif_bytes,
+    list_dcf_photos,
     measure_luma_rgb24,
-    next_dsc_filename,
+    next_dsc_location,
     parse_cube_lut,
     run_isp_pipeline,
     wb_gains_from_params,
@@ -24,8 +25,11 @@ from .camera_isp import (
 from .camera_presets import (
     APERTURE_STEPS,
     ASPECT_RATIOS,
+    ASPECT_TO_WIRE,
     BASE_SCENE_EV100,
     CREATIVE_STYLES,
+    CS_FW_TO_STYLE,
+    DRO_LEVEL_GRADING,
     EXP_MODES,
     EXP_MODE_TO_WIRE,
     FLASH_MODES,
@@ -36,20 +40,26 @@ from .camera_presets import (
     FLASH_SYNC_MAX_DEN,
     FOCUS_MODES,
     FOCUS_MODE_TO_WIRE,
+    FW_TO_METERING,
+    FW_TO_WB_MODE,
     ISO_STEPS,
     LENS_PRESETS,
     LensSpec,
     METERING_MODES,
+    METERING_TO_FW,
     PICTURE_PROFILES,
     PP_TO_WIRE,
     SHUTTER_BLACKOUT_SECONDS,
     SHUTTER_STEPS,
+    STYLE_TO_CS_FW,
     STYLE_TO_WIRE,
     SUBJECT_PLANE_M,
     TARGET_MID_LUMA,
     WB_MODES,
     WB_MODE_KELVIN,
+    WB_MODE_TO_FW,
     WB_MODE_TO_WIRE,
+    WIRE_TO_ASPECT,
     WIRE_TO_EXP_MODE,
     WIRE_TO_FLASH_MODE,
     WIRE_TO_FOCUS_MODE,
@@ -92,6 +102,13 @@ __all__ = [
     "wb_gains_from_params",
 ]
 
+_CLEANING_CODE_TO_STATE: dict[int, str] = {
+    0: "idle",
+    1: "ready",
+    2: "running",
+    3: "done",
+}
+
 _WIRE_INT_KEYS: tuple[str, ...] = (
     "exp_mode",
     "iso",
@@ -100,16 +117,30 @@ _WIRE_INT_KEYS: tuple[str, ...] = (
     "aperture_x10",
     "ev_x10",
     "wb_mode",
+    "wb_fw",
     "wb_kelvin",
     "wb_ab",
     "wb_gm",
     "style",
+    "cs",
     "pp",
     "flash_mode",
     "flash_comp_x10",
     "focal_x10",
     "focus_mode",
     "focus_dist_cm",
+    "metering",
+    "af_area",
+    "drive",
+    "dro",
+    "silent",
+    "ss_still",
+    "ss_movie",
+    "audio_lvl",
+    "aspect",
+    "touch_x",
+    "touch_y",
+    "cleaning",
 )
 
 _RESET_CHANGED_KEYS: set[str] = {
@@ -120,6 +151,7 @@ _RESET_CHANGED_KEYS: set[str] = {
     "aperture_x10",
     "ev_comp",
     "wb_mode",
+    "wb_fw",
     "wb_kelvin",
     "wb_ab",
     "wb_gm",
@@ -130,6 +162,8 @@ _RESET_CHANGED_KEYS: set[str] = {
     "focal_mm",
     "focus_mode",
     "focus_dist_m",
+    "metering",
+    "aspect_ratio",
 }
 
 _WIRE_KEY_MAP: dict[str, str] = {
@@ -139,6 +173,15 @@ _WIRE_KEY_MAP: dict[str, str] = {
     "flash_comp": "flash_comp_x10",
     "focal_mm": "focal_x10",
     "focus_dist_m": "focus_dist_cm",
+    "aspect_ratio": "aspect",
+    "metering": "metering",
+    "dro_level": "dro",
+    "silent_shoot": "silent",
+    "steadyshot_still": "ss_still",
+    "steadyshot_movie": "ss_movie",
+    "audio_rec_level": "audio_lvl",
+    "drive_mode": "drive",
+    "af_area": "af_area",
 }
 
 _GRADING_BOUNDS: tuple[tuple[str, int, int], ...] = (
@@ -155,9 +198,10 @@ _GRADING_BOUNDS: tuple[tuple[str, int, int], ...] = (
 class VirtualCameraStack:
     """Thread-safe virtual camera state, AE solver, flash timing, ISP & EXIF still capture."""
 
-    def __init__(self, model_code: str = "ILCE-ZV-E10") -> None:
+    def __init__(self, model_code: str = "ILCE-ZV-E10", crop_factor: float = 1.5) -> None:
         self._lock = threading.RLock()
         self._model_code = model_code
+        self._crop_factor = float(crop_factor)
         self._lut: CubeLut3D | None = None
         self._lv_cache: OrderedDict[tuple[Any, ...], bytes] = OrderedDict()
         self._state_version = 1
@@ -202,6 +246,7 @@ class VirtualCameraStack:
         self.last_flash_ts: float = 0.0
 
         self.wb_mode: str = "auto"
+        self.wb_fw: int = WB_MODE_TO_FW["auto"]
         self.wb_kelvin: int = 5500
         self.wb_ab: int = 0
         self.wb_gm: int = 0
@@ -215,18 +260,46 @@ class VirtualCameraStack:
         self.fade: int = 0
         self.sharpness: int = 0
         self.grain: int = 0
-        self.aspect_ratio: str = "4:3"
+        self.aspect_ratio: str = "3:2"
+        self.af_area: int = 1
+        self.drive_mode: int = 0
+        self.dro_level: int = 0
+        self.silent_shoot: bool = False
+        self.steadyshot_still: int = 1
+        self.steadyshot_movie: int = 1
+        self.audio_rec_level: int = 26
+        self.cleaning_state: str = "idle"
         self.lut_strength: float = 1.0
         self._lut = None
 
         self._state_version += 1
         self._lv_cache.clear()
 
-    def set_target_context(self, model_code: str | None = None) -> None:
+    def set_target_context(self, model_code: str | None = None, crop_factor: float | None = None) -> None:
         with self._lock:
             if model_code:
                 self._model_code = model_code
+            if crop_factor is not None:
+                self._crop_factor = float(crop_factor)
             self._lv_cache.clear()
+
+    def sync_sd_stats(self, nand_dir: Path) -> dict[str, Any]:
+        """Recover shot_count and last_shot_file/path from <nand_dir>/sd/DCIM/."""
+        photos = list_dcf_photos(Path(nand_dir) / "sd" / "DCIM")
+        with self._lock:
+            self.shot_count = len(photos)
+            if photos:
+                _fn, _num, _folder, fname, path = photos[-1]
+                self.last_shot_file = fname
+                self.last_shot_path = str(path)
+            else:
+                self.last_shot_file = ""
+                self.last_shot_path = ""
+            return {
+                "shot_count": self.shot_count,
+                "last_shot_file": self.last_shot_file,
+                "last_shot_path": self.last_shot_path,
+            }
 
     def reset(self) -> dict[str, Any]:
         with self._lock:
@@ -253,7 +326,7 @@ class VirtualCameraStack:
         t = time.monotonic() if now is None else now
         with self._lock:
             fp_dt = t - self._flash_pulse_start_ts if self._flash_pulse_start_ts > 0.0 else 99.0
-            bo_dt = t - self._blackout_start_ts if self._blackout_start_ts > 0.0 else 99.0
+            bo_dt = t - self._blackout_start_ts if (not self.silent_shoot and self._blackout_start_ts > 0.0) else 99.0
         flash_s = max(0.0, 1.0 - (fp_dt / FLASH_PULSE_SECONDS)) ** 1.4 if 0.0 <= fp_dt < FLASH_PULSE_SECONDS else 0.0
         blackout_s = max(0.0, 1.0 - (bo_dt / SHUTTER_BLACKOUT_SECONDS)) if 0.0 <= bo_dt < SHUTTER_BLACKOUT_SECONDS else 0.0
         if flash_s <= 0.01 and blackout_s <= 0.01:
@@ -304,7 +377,7 @@ class VirtualCameraStack:
 
             def _cam_ev100(ap_x10: int, sh_s: float, iso_v: int) -> float:
                 n = ap_x10 / 10.0
-                return math.log2((n * n) / max(1e-6, sh_s)) - math.log2(max(100, iso_v) / 100.0)
+                return math.log2((n * n) / max(1e-6, sh_s)) - math.log2(max(40, iso_v) / 100.0)
 
             if mode == "M":
                 eff_ap = snap_aperture(self.aperture_x10, open_ap, min_ap)
@@ -316,9 +389,9 @@ class VirtualCameraStack:
                 eff_sh_s = eff_num / eff_den
                 if self.iso == 0:
                     req_iso = 100.0 * (((eff_ap / 10.0) ** 2) / eff_sh_s) / (2.0 ** target_cam_ev100)
-                    eff_iso = snap_iso(clamp_f(req_iso, 100.0, 51200.0))
+                    eff_iso = snap_iso(clamp_f(req_iso, 40.0, 102400.0))
                 else:
-                    eff_iso = clamp_i(self.iso, 100, 51200)
+                    eff_iso = clamp_i(self.iso, 40, 102400)
             elif mode == "A":
                 eff_ap = snap_aperture(self.aperture_x10, open_ap, min_ap)
                 n2 = (eff_ap / 10.0) ** 2
@@ -326,10 +399,10 @@ class VirtualCameraStack:
                     eff_iso = 100
                     req_t = n2 / (2.0 ** target_cam_ev100)
                     if req_t > handheld_s:
-                        eff_iso = snap_iso(clamp_f(100.0 * (req_t / handheld_s), 100.0, 51200.0))
+                        eff_iso = snap_iso(clamp_f(100.0 * (req_t / handheld_s), 40.0, 102400.0))
                         req_t = n2 / ((2.0 ** target_cam_ev100) * (eff_iso / 100.0))
                 else:
-                    eff_iso = clamp_i(self.iso, 100, 51200)
+                    eff_iso = clamp_i(self.iso, 40, 102400)
                     req_t = n2 / ((2.0 ** target_cam_ev100) * (eff_iso / 100.0))
                 eff_num, eff_den = snap_shutter(req_t, min_s=min_shutter_s, max_s=max_shutter_s)
                 eff_sh_s = eff_num / eff_den
@@ -346,15 +419,15 @@ class VirtualCameraStack:
                     if req_n * 10.0 < open_ap:
                         eff_ap = open_ap
                         req_iso = 100.0 * (((eff_ap / 10.0) ** 2) / eff_sh_s) / (2.0 ** target_cam_ev100)
-                        eff_iso = snap_iso(clamp_f(req_iso, 100.0, 51200.0))
+                        eff_iso = snap_iso(clamp_f(req_iso, 40.0, 102400.0))
                     else:
                         eff_ap = snap_aperture(int(round(req_n * 10.0)), open_ap, min_ap)
                 else:
-                    eff_iso = clamp_i(self.iso, 100, 51200)
+                    eff_iso = clamp_i(self.iso, 40, 102400)
                     req_n = math.sqrt(max(0.01, eff_sh_s * (2.0 ** target_cam_ev100) * (eff_iso / 100.0)))
                     eff_ap = snap_aperture(int(round(req_n * 10.0)), open_ap, min_ap)
             else:
-                eff_iso = 100 if self.iso == 0 else clamp_i(self.iso, 100, 51200)
+                eff_iso = 100 if self.iso == 0 else clamp_i(self.iso, 40, 102400)
                 prog_ev = target_cam_ev100 + math.log2(eff_iso / 100.0)
                 if prog_ev <= 9.0:
                     eff_ap = open_ap
@@ -368,7 +441,7 @@ class VirtualCameraStack:
                 if self.iso == 0 and req_t > handheld_s:
                     eff_ap = open_ap
                     n2 = (eff_ap / 10.0) ** 2
-                    eff_iso = snap_iso(clamp_f(100.0 * (n2 / handheld_s) / (2.0 ** target_cam_ev100), 100.0, 51200.0))
+                    eff_iso = snap_iso(clamp_f(100.0 * (n2 / handheld_s) / (2.0 ** target_cam_ev100), 40.0, 102400.0))
                     req_t = n2 / ((2.0 ** target_cam_ev100) * (eff_iso / 100.0))
                 if req_t < min_shutter_s:
                     req_n = math.sqrt(max(0.01, min_shutter_s * (2.0 ** target_cam_ev100) * (eff_iso / 100.0)))
@@ -405,6 +478,8 @@ class VirtualCameraStack:
         if force is not None:
             return bool(force)
         with self._lock:
+            if self.silent_shoot:
+                return False
             mode = self.flash_mode
             ready = self.is_flash_ready()
             luma = self.measured_luma if measured_luma is None else measured_luma
@@ -414,6 +489,23 @@ class VirtualCameraStack:
         if mode in ("fill", "slow", "rear", "wireless"):
             return True
         return mode == "auto" and (luma < 0.35 or eff_iso >= 1600)
+
+    def set_cleaning_state(self, state: str | int) -> str:
+        with self._lock:
+            if isinstance(state, int) or (isinstance(state, str) and state.strip().isdigit()):
+                mapped = _CLEANING_CODE_TO_STATE.get(int(state), "idle")
+            else:
+                norm = str(state).strip().lower()
+                if norm in ("start", "running", "in_exec"):
+                    mapped = "running"
+                elif norm in ("done", "complete", "comp_ok"):
+                    mapped = "done"
+                elif norm in ("ready",):
+                    mapped = "ready"
+                else:
+                    mapped = "idle"
+            self.cleaning_state = mapped
+            return mapped
 
     def trigger_flash(self, action: str = "test") -> dict[str, Any]:
         act = str(action or "test").strip().lower()
@@ -462,7 +554,7 @@ class VirtualCameraStack:
             if "iso" in patch:
                 raw_iso = patch["iso"]
                 val_iso = 0 if (isinstance(raw_iso, str) and raw_iso.strip().upper() == "AUTO") else int(raw_iso)
-                self.iso = 0 if val_iso <= 0 else clamp_i(val_iso, 100, 51200)
+                self.iso = 0 if val_iso <= 0 else clamp_i(val_iso, 40, 102400)
                 changed.add("iso")
 
             if "shutter" in patch or "shutter_str" in patch:
@@ -501,7 +593,7 @@ class VirtualCameraStack:
                 changed.add("ev_comp")
 
             if "metering" in patch:
-                self.metering = parse_enum_value(patch["metering"], METERING_MODES, None, "metering")
+                self.metering = parse_enum_value(patch["metering"], METERING_MODES, FW_TO_METERING, "metering")
                 changed.add("metering")
 
             if "focus_mode" in patch:
@@ -548,20 +640,34 @@ class VirtualCameraStack:
                 changed.add("flash_hss")
 
             wb_mode_explicit = "wb_mode" in patch
+            wb_fw_explicit = "wb_fw" in patch
             wb_kelvin_explicit = "wb_kelvin" in patch
-            if wb_mode_explicit:
+            if wb_fw_explicit:
+                fw_code = int(patch["wb_fw"])
+                mapped_wb = FW_TO_WB_MODE.get(fw_code)
+                if mapped_wb is None:
+                    raise ValueError(f"Invalid wb_fw: {patch['wb_fw']!r}")
+                self.wb_fw = fw_code
+                self.wb_mode = mapped_wb
+                if not wb_kelvin_explicit and mapped_wb in WB_MODE_KELVIN and mapped_wb not in ("custom", "ctemp"):
+                    self.wb_kelvin = WB_MODE_KELVIN[mapped_wb]
+                    changed.add("wb_kelvin")
+                changed.update({"wb_mode", "wb_fw"})
+            elif wb_mode_explicit:
                 wbm = parse_enum_value(patch["wb_mode"], WB_MODES, WIRE_TO_WB_MODE, "wb_mode")
                 self.wb_mode = wbm
-                if not wb_kelvin_explicit and wbm in WB_MODE_KELVIN and wbm != "custom":
+                self.wb_fw = WB_MODE_TO_FW.get(wbm, 0x01)
+                if not wb_kelvin_explicit and wbm in WB_MODE_KELVIN and wbm not in ("custom", "ctemp"):
                     self.wb_kelvin = WB_MODE_KELVIN[wbm]
                     changed.add("wb_kelvin")
-                changed.add("wb_mode")
+                changed.update({"wb_mode", "wb_fw"})
 
             if wb_kelvin_explicit:
                 self.wb_kelvin = clamp_i(int(round(float(patch["wb_kelvin"]))), 2500, 9900)
-                if not wb_mode_explicit:
+                if not wb_mode_explicit and not wb_fw_explicit:
                     self.wb_mode = "custom"
-                    changed.add("wb_mode")
+                    self.wb_fw = WB_MODE_TO_FW["custom"]
+                    changed.update({"wb_mode", "wb_fw"})
                 changed.add("wb_kelvin")
 
             if "wb_ab" in patch:
@@ -572,7 +678,14 @@ class VirtualCameraStack:
                 self.wb_gm = clamp_i(int(round(float(patch["wb_gm"]))), -9, 9)
                 changed.add("wb_gm")
 
-            if "creative_style" in patch or "style" in patch:
+            if "cs" in patch:
+                cs_code = int(patch["cs"])
+                mapped_cs = CS_FW_TO_STYLE.get(cs_code)
+                if mapped_cs is None:
+                    raise ValueError(f"Invalid cs: {patch['cs']!r}")
+                self.creative_style = mapped_cs
+                changed.add("creative_style")
+            elif "creative_style" in patch or "style" in patch:
                 raw_st = patch.get("creative_style", patch.get("style"))
                 self.creative_style = parse_enum_value(raw_st, CREATIVE_STYLES, WIRE_TO_STYLE, "creative_style")
                 changed.add("creative_style")
@@ -587,12 +700,51 @@ class VirtualCameraStack:
                     setattr(self, key, clamp_i(int(round(float(patch[key]))), lo, hi))
                     changed.add(key)
 
-            if "aspect_ratio" in patch:
-                ar = str(patch["aspect_ratio"]).strip()
-                if ar not in ASPECT_RATIOS:
-                    raise ValueError(f"Invalid aspect_ratio: {ar!r}")
+            if "aspect_ratio" in patch or "aspect" in patch:
+                raw_ar = patch.get("aspect_ratio", patch.get("aspect"))
+                ar = parse_enum_value(raw_ar, ASPECT_RATIOS, WIRE_TO_ASPECT, "aspect_ratio")
                 self.aspect_ratio = ar
                 changed.add("aspect_ratio")
+
+            if "af_area" in patch:
+                self.af_area = clamp_i(int(patch["af_area"]), 0, 15)
+                changed.add("af_area")
+
+            if "drive_mode" in patch or "drive" in patch:
+                self.drive_mode = clamp_i(int(patch.get("drive_mode", patch.get("drive"))), 0, 15)
+                changed.add("drive_mode")
+
+            if "dro_level" in patch or "dro" in patch:
+                self.dro_level = clamp_i(int(patch.get("dro_level", patch.get("dro"))), 0, 13)
+                changed.add("dro_level")
+
+            if "silent_shoot" in patch or "silent" in patch:
+                raw_sil = patch.get("silent_shoot", patch.get("silent"))
+                if isinstance(raw_sil, str):
+                    self.silent_shoot = raw_sil.strip().lower() not in ("", "0", "false", "off", "no")
+                else:
+                    self.silent_shoot = bool(raw_sil)
+                changed.add("silent_shoot")
+
+            if "steadyshot_still" in patch or "ss_still" in patch:
+                self.steadyshot_still = clamp_i(int(patch.get("steadyshot_still", patch.get("ss_still"))), 0, 2)
+                changed.add("steadyshot_still")
+
+            if "steadyshot_movie" in patch or "ss_movie" in patch:
+                self.steadyshot_movie = clamp_i(int(patch.get("steadyshot_movie", patch.get("ss_movie"))), 0, 2)
+                changed.add("steadyshot_movie")
+
+            if "audio_rec_level" in patch or "audio_lvl" in patch:
+                self.audio_rec_level = clamp_i(int(patch.get("audio_rec_level", patch.get("audio_lvl"))), 0, 31)
+                changed.add("audio_rec_level")
+
+            if "cleaning" in patch:
+                raw_cl = patch["cleaning"]
+                if isinstance(raw_cl, int) or (isinstance(raw_cl, str) and raw_cl.strip().isdigit()):
+                    self.cleaning_state = _CLEANING_CODE_TO_STATE.get(int(raw_cl), "idle")
+                else:
+                    self.cleaning_state = str(raw_cl).strip().lower() or "idle"
+                changed.add("cleaning")
 
             if "lut_strength" in patch:
                 self.lut_strength = round(clamp_f(float(patch["lut_strength"]), 0.0, 2.0), 3)
@@ -642,6 +794,7 @@ class VirtualCameraStack:
     def build_cam_set_cmd(self, keys: set[str] | None = None) -> str:
         """Build guest wire command `CAM_SET k=v ...` matching guest sim_cam_stack.h."""
         with self._lock:
+            lens = self._current_lens_locked()
             all_kv: dict[str, int] = {
                 "exp_mode": EXP_MODE_TO_WIRE.get(self.exp_mode, 1),
                 "iso": self.iso,
@@ -650,19 +803,42 @@ class VirtualCameraStack:
                 "aperture_x10": self.aperture_x10,
                 "ev_x10": int(round(self.ev_comp * 10.0)),
                 "wb_mode": WB_MODE_TO_WIRE.get(self.wb_mode, 0),
+                "wb_fw": self.wb_fw,
                 "wb_kelvin": self.wb_kelvin,
                 "wb_ab": self.wb_ab,
                 "wb_gm": self.wb_gm,
                 "style": STYLE_TO_WIRE.get(self.creative_style, 1),
+                "cs": STYLE_TO_CS_FW.get(self.creative_style, 1),
                 "pp": PP_TO_WIRE.get(self.picture_profile, 0),
                 "flash_mode": FLASH_MODE_TO_WIRE.get(self.flash_mode, 1),
                 "flash_comp_x10": int(round(self.flash_comp * 10.0)),
+                "min_focal": int(round(lens.min_focal_mm * 10.0)),
+                "max_focal": int(round(lens.max_focal_mm * 10.0)),
+                "open_ap": int(lens.open_aperture_at(self.focal_mm) * 10),
+                "min_ap": int(lens.min_ap_x10 * 10),
                 "focal_x10": int(round(self.focal_mm * 10.0)),
                 "focus_mode": FOCUS_MODE_TO_WIRE.get(self.focus_mode, 0),
                 "focus_dist_cm": int(round(self.focus_dist_m * 100.0)),
+                "metering": METERING_TO_FW.get(self.metering, 1),
+                "aspect": ASPECT_TO_WIRE.get(self.aspect_ratio, 1),
+                "af_area": self.af_area,
+                "drive": self.drive_mode,
+                "dro": self.dro_level,
+                "silent": 1 if self.silent_shoot else 0,
+                "ss_still": self.steadyshot_still,
+                "ss_movie": self.steadyshot_movie,
+                "audio_lvl": self.audio_rec_level,
             }
         if keys is not None:
             wire_keys = {_WIRE_KEY_MAP.get(k, k) for k in keys}
+            if "wb_mode" in keys or "wb_fw" in keys:
+                wire_keys.update({"wb_mode", "wb_fw"})
+            if "creative_style" in keys or "style" in keys or "cs" in keys:
+                wire_keys.update({"style", "cs"})
+            if "lens_preset" in keys:
+                wire_keys.update({"min_focal", "max_focal", "open_ap", "min_ap", "focal_x10", "aperture_x10"})
+            elif "focal_mm" in keys or "focal_x10" in keys:
+                wire_keys.add("open_ap")
             pairs = [f"{k}={v}" for k, v in all_kv.items() if k in wire_keys]
         else:
             pairs = [f"{k}={v}" for k, v in all_kv.items()]
@@ -676,11 +852,45 @@ class VirtualCameraStack:
                 try:
                     patch[k] = int(kv[k])
                 except ValueError:
+                    if k in ("wb_fw", "cs", "metering", "aspect", "af_area", "drive", "dro", "silent", "ss_still", "ss_movie", "audio_lvl", "touch_x", "touch_y", "cleaning"):
+                        continue
                     patch[k] = kv[k]
+        # Prefer explicit Sony FW enum keys when present and valid; ignore unknown additive codes cleanly.
+        if "wb_fw" in patch and patch["wb_fw"] not in FW_TO_WB_MODE:
+            patch.pop("wb_fw")
+        if "cs" in patch and patch["cs"] not in CS_FW_TO_STYLE:
+            patch.pop("cs")
+        if "metering" in patch and patch["metering"] not in FW_TO_METERING:
+            patch.pop("metering")
+        if "aspect" in patch and patch["aspect"] not in WIRE_TO_ASPECT:
+            patch.pop("aspect")
+        if "touch_x" in patch or "touch_y" in patch:
+            tx = patch.pop("touch_x", None)
+            ty = patch.pop("touch_y", None)
+            with self._lock:
+                cur_x, cur_y = self.af_point[0], self.af_point[1]
+            nx = clamp_f(float(tx) / 639.0, 0.0, 1.0) if tx is not None else cur_x
+            ny = clamp_f(float(ty) / 479.0, 0.0, 1.0) if ty is not None else cur_y
+            patch["af_point"] = [nx, ny]
+        flash_changed = False
+        if "flash_ready" in kv:
+            try:
+                ready_val = int(kv["flash_ready"]) != 0
+            except ValueError:
+                ready_val = kv["flash_ready"].strip().lower() not in ("0", "false")
+            now = time.monotonic()
+            with self._lock:
+                cur_ready = self.last_flash_ts <= 0.0 or (now - self.last_flash_ts) >= FLASH_RECYCLE_SECONDS
+                if ready_val and not cur_ready:
+                    self.last_flash_ts = 0.0
+                    flash_changed = True
+                elif not ready_val and cur_ready:
+                    self.last_flash_ts = now
+                    flash_changed = True
         if not patch:
-            return False
+            return flash_changed
         _, changed = self.update(patch)
-        return bool(changed)
+        return bool(changed) or flash_changed
 
     # ------------------------------------------------------------------
     # State Serialization
@@ -728,6 +938,7 @@ class VirtualCameraStack:
                 "flash_fired_count": self.flash_fired_count,
                 "last_flash_ts": round(self.last_flash_ts, 3),
                 "wb_mode": self.wb_mode,
+                "wb_fw": self.wb_fw,
                 "wb_kelvin": self.wb_kelvin,
                 "wb_ab": self.wb_ab,
                 "wb_gm": self.wb_gm,
@@ -741,6 +952,14 @@ class VirtualCameraStack:
                 "sharpness": self.sharpness,
                 "grain": self.grain,
                 "aspect_ratio": self.aspect_ratio,
+                "af_area": self.af_area,
+                "drive_mode": self.drive_mode,
+                "dro_level": self.dro_level,
+                "silent_shoot": self.silent_shoot,
+                "steadyshot_still": self.steadyshot_still,
+                "steadyshot_movie": self.steadyshot_movie,
+                "audio_rec_level": self.audio_rec_level,
+                "cleaning_state": self.cleaning_state,
                 "lut_active": self._lut is not None,
                 "lut_name": self._lut.name if self._lut is not None else "",
                 "lut_path": self._lut.path if self._lut is not None else "",
@@ -770,6 +989,14 @@ class VirtualCameraStack:
                 "wb_kelvin": self.wb_kelvin,
                 "creative_style": self.creative_style,
                 "picture_profile": self.picture_profile,
+                "metering": self.metering,
+                "aspect_ratio": self.aspect_ratio,
+                "dro_level": self.dro_level,
+                "silent_shoot": self.silent_shoot,
+                "steadyshot_still": self.steadyshot_still,
+                "steadyshot_movie": self.steadyshot_movie,
+                "audio_rec_level": self.audio_rec_level,
+                "cleaning_state": self.cleaning_state,
                 "lut_name": self._lut.name if self._lut is not None else "",
                 "shot_count": self.shot_count,
                 "last_shot_file": self.last_shot_file,
@@ -811,6 +1038,7 @@ class VirtualCameraStack:
             and self.wb_gm == 0
             and self.creative_style == "std"
             and self.picture_profile == "off"
+            and self.dro_level == 0
             and not any((self.contrast, self.saturation, self.highlights, self.shadows, self.fade, self.sharpness, self.grain))
             and self.aspect_ratio == "4:3"
             and self.effective_aperture_x10 >= 56
@@ -831,6 +1059,8 @@ class VirtualCameraStack:
         with self._lock:
             lens = self._current_lens_locked()
             zoom = self.focal_mm / max(1.0, lens.min_focal_mm)
+            dro_sh, dro_hi = DRO_LEVEL_GRADING.get(self.dro_level, (0, 0))
+            eff_blackout = 0.0 if self.silent_shoot else blackout
             params = {
                 "focus_mode": self.focus_mode,
                 "focus_dist_m": self.focus_dist_m,
@@ -842,8 +1072,8 @@ class VirtualCameraStack:
                 "pp": self.picture_profile,
                 "contrast": self.contrast,
                 "saturation": self.saturation,
-                "highlights": self.highlights,
-                "shadows": self.shadows,
+                "highlights": clamp_i(self.highlights + dro_hi, -9, 9),
+                "shadows": clamp_i(self.shadows + dro_sh, -9, 9),
                 "fade": self.fade,
                 "sharpness": self.sharpness,
                 "grain": self.grain,
@@ -859,7 +1089,7 @@ class VirtualCameraStack:
         ae = self.solve_exposure(luma, flash_active=apply_flash)
 
         with self._lock:
-            if not is_still and not apply_flash and self._is_neutral_passthrough_locked(flash_pulse, blackout):
+            if not is_still and not apply_flash and self._is_neutral_passthrough_locked(flash_pulse, eff_blackout):
                 return src_rgb, width, height
 
         return run_isp_pipeline(
@@ -871,7 +1101,7 @@ class VirtualCameraStack:
             is_still=is_still,
             apply_flash=apply_flash,
             flash_pulse=flash_pulse,
-            blackout=blackout,
+            blackout=eff_blackout,
             **params,
         )
 
@@ -920,14 +1150,19 @@ class VirtualCameraStack:
         force_flash: bool | None = None,
         quality: int = 92,
     ) -> dict[str, Any]:
-        """Capture a full processed JPEG still with EXIF into <nand_dir>/sd/DCIM/100MSDCF/."""
-        luma = self.measure_luma(rgb24, width, height)
+        """Capture a full processed JPEG still with EXIF into <nand_dir>/sd/DCIM/xxxMSDCF/."""
+        with self._lock:
+            lens = self._current_lens_locked()
+            zoom = self.focal_mm / max(1.0, lens.min_focal_mm)
+        zoomed_rgb = apply_zoom_crop(rgb24, width, height, zoom)
+        luma = self.measure_luma(zoomed_rgb, width, height)
         self.solve_exposure(luma, flash_active=False)
         flash_fired = self.should_fire_flash(luma, force=force_flash)
 
         now = time.monotonic()
         with self._lock:
-            self._blackout_start_ts = now
+            if not self.silent_shoot:
+                self._blackout_start_ts = now
             if flash_fired:
                 self.last_flash_ts = now
                 self._flash_pulse_start_ts = now
@@ -959,29 +1194,46 @@ class VirtualCameraStack:
                 flash_fired=flash_fired,
                 lens_name=lens.name,
                 dt_str=time.strftime("%Y:%m:%d %H:%M:%S"),
+                width=out_w,
+                height=out_h,
+                lens_spec=(
+                    lens.min_focal_mm,
+                    lens.max_focal_mm,
+                    lens.open_ap_wide_x10 / 10.0,
+                    lens.open_ap_tele_x10 / 10.0,
+                ),
+                open_ap_f=lens.open_aperture_at(self.focal_mm) / 10.0,
+                crop_factor=self._crop_factor,
+                contrast=self.contrast,
+                saturation=self.saturation,
+                sharpness=self.sharpness,
             )
 
         bio = io.BytesIO()
         Image.frombytes("RGB", (out_w, out_h), out_rgb).save(bio, format="JPEG", quality=quality, exif=exif_bytes)
         jpg_bytes = bio.getvalue()
 
-        dcim_dir = Path(nand_dir) / "sd" / "DCIM" / "100MSDCF"
-        dcim_dir.mkdir(parents=True, exist_ok=True)
+        dcim_root = Path(nand_dir) / "sd" / "DCIM"
         with self._lock:
-            filename = next_dsc_filename(dcim_dir)
+            folder, filename = next_dsc_location(dcim_root)
+            dcim_dir = dcim_root / folder
+            dcim_dir.mkdir(parents=True, exist_ok=True)
             host_path = dcim_dir / filename
             tmp_path = dcim_dir / f".{filename}.tmp"
             tmp_path.write_bytes(jpg_bytes)
             tmp_path.replace(host_path)
+            rel_path = f"DCIM/{folder}/{filename}"
             self.shot_count += 1
             self.last_shot_file = filename
             self.last_shot_path = str(host_path)
 
         return {
             "ok": True,
+            "folder": folder,
             "file": filename,
+            "rel_path": rel_path,
             "host_path": str(host_path),
-            "guest_path": f"/mnt/sd/DCIM/100MSDCF/{filename}",
+            "guest_path": f"/mnt/sd/{rel_path}",
             "width": out_w,
             "height": out_h,
             "size": len(jpg_bytes),

@@ -25,7 +25,7 @@ DEFAULT_KMODS: list[str] = [
     "/usr/kmod/osal_utm.ko",
     "/usr/kmod/osal_uipc.ko",
     "/usr/kmod/dma330_stub.ko",
-    "/usr/kmod/backup.ko Backup_load=1 Backup_save=0",
+    "/usr/kmod/backup.ko Backup_load=1 Backup_save=1",
     "/usr/kmod/utimer.ko",
     "/usr/kmod/osal_ulogio.ko ulogio_initfile=/setting/ulogio.bin",
     "/usr/kmod/kikilog.ko",

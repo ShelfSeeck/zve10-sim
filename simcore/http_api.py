@@ -35,6 +35,7 @@ def make_handler(facade: SimFacade) -> type[BaseHTTPRequestHandler]:
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        timeout = 30.0
 
         def log_message(self, format: str, *args: Any) -> None:
             del format, args
@@ -46,23 +47,38 @@ def make_handler(facade: SimFacade) -> type[BaseHTTPRequestHandler]:
             ctype: str,
             body: bytes,
             extra_headers: dict[str, str] | None = None,
+            close: bool | None = None,
         ) -> None:
+            headers = getattr(self, "headers", None)
+            req_conn = (headers.get("Connection", "") if headers is not None else "").lower()
+            conn_tokens = {t.strip() for t in req_conn.split(",") if t.strip()}
+            req_ver = getattr(self, "request_version", "HTTP/1.0")
+            should_close = (
+                close
+                if close is not None
+                else (code >= 400 or "close" in conn_tokens or req_ver < "HTTP/1.1")
+            )
+            self.close_connection = bool(should_close)
             try:
                 self.send_response(code)
-                self.send_header("Content-Type", ctype)
+                if code != HTTPStatus.NO_CONTENT:
+                    self.send_header("Content-Type", ctype)
                 if extra_headers:
                     for k, v in extra_headers.items():
                         self.send_header(k, v)
-                self.send_header("Content-Length", str(len(body)))
-                self.send_header("Connection", "close")
+                if code != HTTPStatus.NO_CONTENT:
+                    self.send_header("Content-Length", str(len(body)))
+                self.send_header("Connection", "close" if should_close else "keep-alive")
                 self.end_headers()
-                self.wfile.write(body)
+                if code != HTTPStatus.NO_CONTENT:
+                    self.wfile.write(body)
                 self.wfile.flush()
             except (BrokenPipeError, ConnectionResetError, OSError):
+                self.close_connection = True
                 return
 
-        def _send_json(self, code: int, obj: Any) -> None:
-            self._send_bytes(code, "application/json", json.dumps(obj).encode("utf-8"))
+        def _send_json(self, code: int, obj: Any, close: bool | None = None) -> None:
+            self._send_bytes(code, "application/json", json.dumps(obj).encode("utf-8"), close=close)
 
         def _read_json(self) -> dict[str, Any]:
             try:
@@ -167,6 +183,10 @@ def make_handler(facade: SimFacade) -> type[BaseHTTPRequestHandler]:
             del query
             self._send_json(200, facade.get_camera())
 
+        def _get_sd_photos(self, query: str) -> None:
+            del query
+            self._send_json(200, facade.list_sd_photos())
+
         def _get_frame_jpg(self, query: str) -> None:
             del query
             jpg, seq = facade.get_frame_jpg()
@@ -190,6 +210,7 @@ def make_handler(facade: SimFacade) -> type[BaseHTTPRequestHandler]:
 
         def _get_stream(self, query: str) -> None:
             del query
+            self.close_connection = True
             self.send_response(200)
             self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
             self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
@@ -209,21 +230,28 @@ def make_handler(facade: SimFacade) -> type[BaseHTTPRequestHandler]:
             try:
                 self.wfile.write(b"--frame\r\n")
                 self.wfile.flush()
-                # Emit initial frame immediately, then a rapid second part if the
-                # screen stays static so Chromium's MultipartImageResourceParser
-                # commits and paints frame 1 without staying black.
+                # Emit each new frame immediately, then send one duplicate commit part
+                # after 50ms of stasis so Chromium's MultipartImageResourceParser
+                # paints single-frame Menu/Fn updates without holding for the heartbeat.
                 jpg, last_seq = facade.get_frame_jpg()
                 _emit(jpg, last_seq)
-                sent_parts = 1
+                flush_pending = True
                 last_send = time.monotonic()
                 while not facade.is_stopping():
-                    wait_tmo = 0.08 if sent_parts == 1 else 1.0
+                    wait_tmo = 0.05 if flush_pending else 1.0
                     jpg, seq = facade.wait_stream_frame(last_seq, timeout=wait_tmo)
                     now = time.monotonic()
-                    if seq != last_seq or sent_parts == 1 or (now - last_send) >= 2.5:
+                    if seq != last_seq:
                         last_seq = seq
                         _emit(jpg, seq)
-                        sent_parts += 1
+                        flush_pending = True
+                        last_send = now
+                    elif flush_pending:
+                        _emit(jpg, seq)
+                        flush_pending = False
+                        last_send = now
+                    elif (now - last_send) >= 2.5:
+                        _emit(jpg, seq)
                         last_send = now
             except (BrokenPipeError, ConnectionResetError, OSError):
                 return
@@ -369,6 +397,7 @@ def make_handler(facade: SimFacade) -> type[BaseHTTPRequestHandler]:
             "/api/target/schema": _get_target_schema,
             "/api/doctor": _get_doctor,
             "/api/camera": _get_camera,
+            "/api/sd/photos": _get_sd_photos,
             "/api/frame.jpg": _get_frame_jpg,
             "/api/frame.png": _get_frame_png,
             "/api/stream": _get_stream,
@@ -400,10 +429,7 @@ def make_handler(facade: SimFacade) -> type[BaseHTTPRequestHandler]:
         def do_GET(self) -> None:
             u = urlparse(self.path)
             if u.path == "/favicon.ico":
-                self.send_response(HTTPStatus.NO_CONTENT)
-                self.send_header("Content-Length", "0")
-                self.send_header("Connection", "close")
-                self.end_headers()
+                self._send_bytes(HTTPStatus.NO_CONTENT, "image/x-icon", b"")
                 return
             if u.path in ("/", "/index.html", "/style.css", "/app.js"):
                 self._handle_static_root(u.path)
@@ -438,14 +464,14 @@ def make_handler(facade: SimFacade) -> type[BaseHTTPRequestHandler]:
                 body = self._read_json()
                 fn(self, body)
             except PayloadTooLargeError as exc:
-                self._send_json(413, {"ok": False, "error": str(exc)})
+                self._send_json(413, {"ok": False, "error": str(exc)}, close=True)
             except (ValueError, TypeError, OverflowError) as exc:
-                self._send_json(400, {"ok": False, "error": str(exc)})
+                self._send_json(400, {"ok": False, "error": str(exc)}, close=True)
             except (KeyError, FileNotFoundError) as exc:
-                self._send_json(404, {"ok": False, "error": str(exc)})
+                self._send_json(404, {"ok": False, "error": str(exc)}, close=True)
             except TimeoutError as exc:
-                self._send_json(504, {"ok": False, "error": str(exc)})
+                self._send_json(504, {"ok": False, "error": str(exc)}, close=True)
             except RuntimeError as exc:
-                self._send_json(503, {"ok": False, "error": str(exc)})
+                self._send_json(503, {"ok": False, "error": str(exc)}, close=True)
 
     return Handler

@@ -6,17 +6,23 @@
  *     -> sim_cam_stack.h            (virtual camera state, wire commands, key events)
  *     -> cam_sim.h                  (camera hardware/FSYS/VDF stubs)
  *     -> sim_input.h                (hardware input queue, self-pipe wakeup, views)
+ *     -> sim_model_bridge.h         (unified ModelManager, DataService, Playback bridge)
  *     -> ../common/sim_device_rpc.h (SH_EXEC via sim-shd, FILE_PUT/GET, SYNC_FS)
  *     -> sim_capture.h              (UI_FRAME hot path, pagemap fallback, capture table)
  */
 #ifndef SIM_TRANSPORT_H
 #define SIM_TRANSPORT_H
 
+#include <poll.h>
 #include "../common/sim_wire.h"
 #include "../common/sim_b64.h"
 #include "sim_cam_stack.h"
 #include "cam_sim.h"
 #include "sim_input.h"
+#include "sim_model_bridge.h"
+#ifndef SIM_MODEL_BRIDGE_WATCHDOG_DEFINED
+static int sim_model_bridge_needs_watchdog(void) { return 0; }
+#endif
 #include "../common/sim_device_rpc.h"
 #include "sim_capture.h"
 
@@ -59,9 +65,11 @@ static const struct sim_cmd_entry sim_cmd_table[] = {
     SIM_CMD_ARG("FILE_GET ",          sim_handle_file_get),
     SIM_CMD_EXACT("SYNC_FS",          sim_handle_sync_fs),
     SIM_CMD_EXACT("PREPARE_SHUTDOWN", sim_handle_prepare_shutdown),
-    SIM_CMD_ARG(SIM_WIRE_CMD_CAM_SET,   sim_cam_handle_set),
-    SIM_CMD_ARG(SIM_WIRE_CMD_CAM_FLASH, sim_cam_handle_flash),
-    SIM_CMD_EXACT(SIM_WIRE_CMD_CAM_QUERY, sim_cam_handle_query),
+    SIM_CMD_ARG(SIM_WIRE_CMD_CAM_SET,       sim_cam_handle_set),
+    SIM_CMD_ARG(SIM_WIRE_CMD_CAM_FLASH,     sim_cam_handle_flash),
+    SIM_CMD_EXACT(SIM_WIRE_CMD_CAM_QUERY,   sim_cam_handle_query),
+    SIM_CMD_ARG(SIM_WIRE_CMD_CAM_SHOT_SYNC, sim_cam_handle_shot_sync),
+    SIM_CMD_EXACT(SIM_WIRE_CMD_SD_RESCAN,   sim_handle_sd_rescan),
     SIM_CMD_ARG("CAPTURE ",           sim_handle_capture),
     SIM_CMD_ARG("ACK ",               sim_handle_ack),
 };
@@ -112,6 +120,26 @@ static void *sim_transport_main(void *unused)
     static char line[16384];
     memset(&reader, 0, sizeof reader);
     for (;;) {
+        if (reader.rpos >= reader.rlen) {
+            int key_tmo = sim_held_key_timeout_ms();
+            int wd_tmo = sim_watchdog_poll_timeout_ms();
+            int poll_tmo = sim_transport_poll_timeout_ms(key_tmo, wd_tmo);
+            struct pollfd pfd;
+            pfd.fd = fd;
+            pfd.events = POLLIN;
+            pfd.revents = 0;
+            int prc = poll(&pfd, 1, poll_tmo);
+            if (prc == 0) {
+                if (sim_held_key_timeout_ms() == 0) sim_held_key_fire_repeat();
+                if (sim_watchdog_poll_timeout_ms() >= 0) sim_wake_ui_repaint();
+                continue;
+            }
+            if (prc < 0) {
+                if (errno == EINTR) continue;
+                sim_tline("SIM_TRANSPORT_EXIT rc=%d errno=%d\n", prc, errno);
+                break;
+            }
+        }
         int trc = sim_treadline(&reader, fd, line, sizeof line);
         if (trc == SIM_READLINE_TOO_LONG) {
             sim_tline("SIM_ERR line_too_long\n");

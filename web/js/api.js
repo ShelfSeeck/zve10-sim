@@ -59,8 +59,9 @@ async function safeCameraFetch(url, options = {}) {
       return { ok: false, error: err.message };
     }
     return await res.json();
-  } catch {
-    return { ok: false, unsupported: true };
+  } catch (err) {
+    console.warn(`Camera request ${url} failed:`, err);
+    return { ok: false, error: err?.message || String(err) };
   }
 }
 

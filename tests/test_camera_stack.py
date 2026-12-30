@@ -24,11 +24,13 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from scripts import liveview_compose as lvc
+from simcore.camera_isp import build_exif_bytes, list_dcf_photos, next_dsc_filename, next_dsc_location
 from simcore.camera_stack import VirtualCameraStack, parse_cube_lut
 from simcore.capture import FramePipeline
 from simcore.config import BootOptions, ProfileConfig
 from simcore.facade import SimFacade
 from simcore.http_api import FastHTTPServer, make_handler
+from simcore.storage import StorageManager
 from simcore.target_base import CapturedFrame
 
 
@@ -314,6 +316,184 @@ class FlashAndStillCaptureTests(unittest.TestCase):
         raw_blk = lvc.get_processed_backdrop_rgb24("raw_black", width=64, height=48, camera_stack=cam)
         self.assertEqual(raw_blk, b"\x00" * (64 * 48 * 3))
 
+    def test_dcf_rollover_exif23_lens_bounds_zoom_luma_and_sync_sd_stats(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="sim_dcf_test_") as td:
+            nand = Path(td) / "nand"
+            d100 = nand / "sd" / "DCIM" / "100MSDCF"
+            d100.mkdir(parents=True)
+            (d100 / "DSC09999.JPG").write_bytes(b"\xff\xd8\xff\xd9")
+
+            # Rollover from 100MSDCF/DSC09999.JPG -> 101MSDCF/DSC00001.JPG
+            self.assertEqual(next_dsc_location(nand / "sd" / "DCIM"), ("101MSDCF", "DSC00001.JPG"))
+            self.assertEqual(next_dsc_filename(d100), "101MSDCF/DSC00001.JPG")
+
+            # Limit reached at 999MSDCF/DSC09999.JPG raises RuntimeError
+            d999 = nand / "sd" / "DCIM" / "999MSDCF"
+            d999.mkdir(parents=True)
+            (d999 / "DSC09999.JPG").write_bytes(b"\xff\xd8\xff\xd9")
+            with self.assertRaises(RuntimeError):
+                next_dsc_location(nand / "sd" / "DCIM")
+            shutil.rmtree(d999)
+
+            # build_cam_set_cmd includes lens bounds on full sync and lens_preset update
+            cam = VirtualCameraStack(model_code="ILCE-ZV-E10")
+            full_cmd = cam.build_cam_set_cmd()
+            for tok in ("min_focal=160", "max_focal=500", "open_ap=350", "min_ap=2200"):
+                self.assertIn(tok, full_cmd)
+            _, chg = cam.update({"lens_preset": "sel35f18"})
+            preset_cmd = cam.build_cam_set_cmd(chg)
+            for tok in ("min_focal=350", "max_focal=350", "open_ap=180", "min_ap=2200"):
+                self.assertIn(tok, preset_cmd)
+
+            # Zoomed luma measurement: bright border, dark center -> wide does not flash, zoomed auto-flashes
+            w, h = 64, 48
+            frame = bytearray([220, 220, 220] * (w * h))
+            for y in range(16, 32):
+                for x in range(20, 44):
+                    off = (y * w + x) * 3
+                    frame[off : off + 3] = b"\x0a\x0a\x0a"
+            cam.update({"lens_preset": "sel1650", "focal_mm": 16.0, "flash_mode": "auto", "iso": 100})
+            self.assertFalse(cam.capture_still(bytes(frame), w, h, nand_dir=nand)["flash_fired"])
+            cam.trigger_flash("charge")
+            cam.update({"focal_mm": 50.0, "contrast": 2, "saturation": -1, "sharpness": 3})
+            res_zoom = cam.capture_still(bytes(frame), w, h, nand_dir=nand)
+            self.assertTrue(res_zoom["flash_fired"])
+            self.assertEqual(res_zoom["folder"], "101MSDCF")
+            self.assertEqual(res_zoom["file"], "DSC00002.JPG")
+            self.assertEqual(res_zoom["guest_path"], "/mnt/sd/DCIM/101MSDCF/DSC00002.JPG")
+
+            # Verify EXIF 2.3 tags persisted into output JPEG
+            with Image.open(res_zoom["host_path"]) as im:
+                exif = im.getexif()
+                self.assertEqual(exif.get(0x0112), 1)
+                sub = exif.get_ifd(0x8769)
+                self.assertEqual(sub[0x9000], b"0232")
+                self.assertEqual(int(sub[0xA001]), 1)
+                self.assertEqual(int(sub[0xA002]), w)
+                self.assertEqual(int(sub[0xA003]), 42)  # ZV-E10 default 3:2 crop of 64x48
+                self.assertEqual(res_zoom["height"], 42)
+                self.assertEqual(int(sub[0xA405]), 75)  # 50mm * 1.5 APS-C crop
+                self.assertEqual(int(sub[0xA408]), 2)  # Hard contrast
+                self.assertEqual(int(sub[0xA409]), 1)  # Low saturation
+                self.assertEqual(int(sub[0xA40A]), 2)  # Hard sharpness
+                self.assertEqual(int(sub[0x8830]), 2)
+                self.assertIn(0x9205, sub)
+                self.assertIn(0x9208, sub)
+                self.assertIn(0xA432, sub)
+                self.assertEqual(len(sub[0xA432]), 4)
+
+            # High ISO clamps 0x8827 to uint16 max while keeping 0x8832 full value
+            _, hi_meta = build_exif_bytes(
+                model_code="ILCE-ZV-E10",
+                iso=102400,
+                shutter_num=1,
+                shutter_den=125,
+                aperture_x10=40,
+                focal_mm=35.0,
+                ev_comp=0.0,
+                exp_mode="M",
+                metering="multi",
+                wb_mode="auto",
+                flash_mode="off",
+                flash_fired=False,
+                lens_name="Test Lens",
+                dt_str="2026:01:01 12:00:00",
+                width=w,
+                height=h,
+                lens_spec=(35.0, 35.0, 1.8, 1.8),
+            )
+            self.assertEqual(hi_meta["ISOSpeedRatings"], 65535)
+            self.assertEqual(hi_meta["RecommendedExposureIndex"], 102400)
+
+            # sync_sd_stats recovers count & last file from disk
+            cam2 = VirtualCameraStack()
+            stats = cam2.sync_sd_stats(nand)
+            self.assertEqual(stats["shot_count"], 3)
+            self.assertEqual(stats["last_shot_file"], "DSC00002.JPG")
+            self.assertEqual(len(list_dcf_photos(nand / "sd" / "DCIM")), 3)
+
+    def test_playback_letterbox_bypass_isp_pipeline_priority_and_screenshot(self) -> None:
+        cam = VirtualCameraStack()
+        cam.update({"creative_style": "bw", "ev_comp": 3.0})
+
+        # Letterbox portrait EXIF-rotated JPEG (60x30 with orientation 6 -> 30x60 portrait on 80x60 black canvas)
+        with tempfile.TemporaryDirectory(prefix="sim_pb_lb_") as td:
+            p = Path(td) / "rot.jpg"
+            im = Image.new("RGB", (60, 30), (200, 40, 20))
+            ex = Image.Exif()
+            ex[0x0112] = 6  # Rotate 90 CW
+            im.save(p, format="JPEG", quality=95, exif=ex.tobytes())
+            lb = lvc.decode_photo_letterbox_rgb24(p, width=80, height=60)
+            lb_im = Image.frombytes("RGB", (80, 60), lb)
+            self.assertEqual(lb_im.getpixel((0, 30)), (0, 0, 0))  # Left pillarbox bar is pure black
+            cr, cg, _cb = lb_im.getpixel((40, 30))
+            self.assertGreater(cr, cg + 100)  # Center remains red
+
+        # bypass_isp=True and source_key="playback:*" skip camera ISP completely
+        color_bg = bytes([20, 180, 60] * (64 * 48))
+        out_bypass = lvc.get_processed_backdrop_rgb24(
+            "scenic", width=64, height=48, bg_rgb24=color_bg, camera_stack=cam, bypass_isp=True
+        )
+        out_pb_key = lvc.get_processed_backdrop_rgb24(
+            "scenic", width=64, height=48, bg_rgb24=color_bg, camera_stack=cam, source_key="playback:DCIM/100MSDCF/DSC00001.JPG"
+        )
+        self.assertEqual(out_bypass, color_bg)
+        self.assertEqual(out_pb_key, color_bg)
+
+        # FramePipeline priority: Gen2 frame.bg_rgb24 > host _playback_bg > custom CMOS > scene
+        class _StaticSrc:
+            name = "mem"
+            requires_hint = False
+
+            def __init__(self, frame: CapturedFrame) -> None:
+                self.frame = frame
+
+            def read_frame(self, phys: int, pages: list[tuple[int, int, int]]) -> CapturedFrame:
+                del phys, pages
+                return self.frame
+
+            def reset(self) -> None:
+                pass
+
+        osd_trans = b"\x00\x00" * (64 * 48)
+        f_gen2 = CapturedFrame(
+            data=osd_trans,
+            width=64,
+            height=48,
+            pixel_format="rgba4444",
+            source="fast_shm",
+            bg_rgb24=color_bg,
+            seq=11,
+            metadata={"playback_seq": 7},
+        )
+        pipe = FramePipeline(sources=[_StaticSrc(f_gen2)], width=64, height=48, camera_stack=cam)
+        self.assertTrue(pipe.capture_once("scenic"))
+        _bg, skey, is_pb = pipe.get_effective_backdrop("scenic")
+        self.assertTrue(is_pb)
+        self.assertEqual(skey, "playback:shm:7")  # Stable across OSD seq changes
+
+        # Screenshot preserves playback backdrop without applying B&W ISP
+        with tempfile.TemporaryDirectory(prefix="sim_shot_pb_") as td:
+            sm = StorageManager(nand_dir=Path(td) / "nand")
+            res = sm.save_screenshot(osd_trans, "scenic", out_dir=Path(td), frame=f_gen2, camera_stack=cam)
+            shot_im = Image.open(res["composed"]).convert("RGB")
+            r, g, b = shot_im.getpixel((32, 24))
+            self.assertGreater(g, r + 100)
+            self.assertGreater(g, b + 80)
+
+        # Host playback bg overrides custom CMOS and emits on switch even if OSD hash matches
+        f_plain = CapturedFrame(data=osd_trans, width=64, height=48, pixel_format="rgba4444", source="mem", seq=1)
+        pipe2 = FramePipeline(sources=[_StaticSrc(f_plain)], width=64, height=48, camera_stack=cam)
+        pipe2.set_custom_cmos(bytes([10, 10, 220] * (64 * 48)), scene="scenic")
+        pipe2.set_playback_bg(color_bg, "DCIM/100MSDCF/DSC00001.JPG", scene="scenic")
+        self.assertTrue(pipe2.capture_once("scenic"))
+        _bg2, skey2, is_pb2 = pipe2.get_effective_backdrop("scenic")
+        self.assertTrue(is_pb2)
+        self.assertEqual(skey2, "playback:DCIM/100MSDCF/DSC00001.JPG")
+        red_bg = bytes([210, 20, 20] * (64 * 48))
+        pipe2.set_playback_bg(red_bg, "DCIM/100MSDCF/DSC00002.JPG", scene="scenic")
+        self.assertTrue(pipe2.capture_once("scenic"))
+
 
 class CameraHttpAndSerialTests(unittest.TestCase):
     def _req(self, port: int, method: str, path: str, body: dict | None = None) -> tuple[int, dict | bytes]:
@@ -348,7 +528,7 @@ class CameraHttpAndSerialTests(unittest.TestCase):
 
         srv = FastHTTPServer(("127.0.0.1", 0), make_handler(facade))
         port = srv.server_address[1]
-        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
         t.start()
         try:
             # GET /favicon.ico returns 204 No Content (prevents browser 404 console noise)
@@ -444,6 +624,8 @@ class CameraHttpAndSerialTests(unittest.TestCase):
             self.assertEqual(pushed_files[0][0], "/mnt/sd/DCIM/100MSDCF/DSC00001.JPG")
             self.assertEqual(pushed_files[0][2], "0644")
             self.assertGreater(len(pushed_files[0][1]), 5000)
+            self.assertIn("SD_RESCAN", sent_cmds)
+            self.assertIn("CAM_SHOT_SYNC flash_fired=1", sent_cmds)
 
             # Verify transient blackout/flash pulse schedules double recovery notify (~310ms)
             deadline_seq = time.monotonic() + 1.0
@@ -452,25 +634,45 @@ class CameraHttpAndSerialTests(unittest.TestCase):
             self.assertGreaterEqual(facade._pipeline.frame_seq, seq_before_cap + 3)
 
             # Verify _on_serial_connect does NOT prematurely emit CAM_SET before harness ready,
-            # while SIM_HARNESS_READY (Gen1) and SIM_HARNESS_READY gen2/gen3 do push CAM_SET.
+            # while SIM_HARNESS_READY (Gen1) emits exactly one CAM_SET + SET_TEMP (no premature SHOOTMODE).
             sent_cmds.clear()
             facade._on_serial_connect(Path("/tmp/fake.sock"))
             self.assertEqual(sent_cmds, [])
             facade._serial.dispatch_line("SIM_HARNESS_READY", 1)
-            self.assertTrue(any(c.startswith("CAM_SET ") and "exp_mode=" in c and "focal_x10=" in c for c in sent_cmds))
+            cam_sets = [c for c in sent_cmds if c.startswith("CAM_SET ")]
+            self.assertEqual(len(cam_sets), 1)
+            self.assertIn("min_focal=", cam_sets[0])
+            self.assertIn("open_ap=", cam_sets[0])
+            self.assertTrue(any(c.startswith("SET_TEMP ") for c in sent_cmds))
+            self.assertFalse(any(c.startswith("SHOOTMODE ") for c in sent_cmds))
+
+            # SIM_SHOOT_OPENED skips default "still" SHOOTMODE and replays non-still shoot mode
+            sent_cmds.clear()
+            facade._serial.dispatch_line("SIM_SHOOT_OPENED", 1)
+            self.assertFalse(any(c.startswith("SHOOTMODE ") for c in sent_cmds))
+            facade._input.still_movie_sq = "movie"
+            facade._serial.dispatch_line("SIM_SHOOT_OPENED", 1)
+            self.assertIn("SHOOTMODE movie", sent_cmds)
+            facade._input.still_movie_sq = "still"
+
             sent_cmds.clear()
             facade._serial.dispatch_line("SIM_HARNESS_READY gen2", 1)
             self.assertTrue(any(c.startswith("CAM_SET ") and "exp_mode=" in c for c in sent_cmds))
 
-            # Serial guest -> host SIM_CAM_STATE & SIM_CAM_EVENT handlers
+            # Serial guest -> host SIM_CAM_STATE updates camera + input.exp_mode + mode_dial with NO CAM_SET echo
+            sent_cmds.clear()
             facade._serial.dispatch_line(
                 "SIM_CAM_STATE exp_mode=4 iso=800 shutter_num=1 shutter_den=250 aperture_x10=56 "
                 "ev_x10=-10 wb_mode=4 wb_kelvin=3200 wb_ab=2 wb_gm=-1 style=11 pp=12 "
-                "flash_mode=2 flash_comp_x10=5 flash_ready=1 focal_x10=350 focus_mode=2 focus_dist_cm=150",
+                "flash_mode=2 flash_comp_x10=5 flash_ready=1 focal_x10=350 focus_mode=3 focus_dist_cm=150",
                 1,
             )
+            self.assertEqual(sent_cmds, [])
             cam_after = facade.get_camera()["camera"]
             self.assertEqual(cam_after["exp_mode"], "M")
+            self.assertEqual(facade._input.exp_mode, 4)
+            self.assertEqual(facade._input.mode_dial, "M")
+            self.assertTrue(cam_after["flash_ready"])
             self.assertEqual(cam_after["iso"], 800)
             self.assertEqual(cam_after["shutter_den"], 250)
             self.assertEqual(cam_after["wb_mode"], "tungsten")
@@ -479,6 +681,34 @@ class CameraHttpAndSerialTests(unittest.TestCase):
             self.assertEqual(cam_after["focal_mm"], 35.0)
             self.assertEqual(cam_after["focus_mode"], "mf")
             self.assertAlmostEqual(cam_after["focus_dist_m"], 1.5, places=2)
+
+            # Unified exp_mode + mode_dial across POST /api/sim and POST /api/camera
+            sent_cmds.clear()
+            code, sim_upd = self._req(port, "POST", "/api/sim", {"exp_mode": 2})
+            self.assertEqual(code, 200)
+            assert isinstance(sim_upd, dict)
+            self.assertEqual(sim_upd["exp_mode"], 2)
+            self.assertEqual(sim_upd["mode_dial"], "A")
+            self.assertEqual(facade._camera.exp_mode, "A")
+            self.assertTrue(any(c == "CAM_SET exp_mode=2" for c in sent_cmds))
+            self.assertTrue(any(c == "SET_EXP_MODE 2" for c in sent_cmds))
+
+            sent_cmds.clear()
+            code, cam_upd = self._req(port, "POST", "/api/camera", {"exp_mode": "S"})
+            self.assertEqual(code, 200)
+            assert isinstance(cam_upd, dict)
+            self.assertEqual(facade._input.exp_mode, 3)
+            self.assertEqual(facade._input.mode_dial, "S")
+            self.assertTrue(any(c == "CAM_SET exp_mode=3" for c in sent_cmds))
+            self.assertTrue(any(c == "SET_EXP_MODE 3" for c in sent_cmds))
+
+            # SIM_LOG_STATUS captures initdone; SIM_REC_SET updates rec
+            facade._serial.dispatch_line("SIM_LOG_STATUS init=1 initdone=1 pb=0", 1)
+            self.assertEqual(facade.get_state()["log_status"]["initdone"], 1)
+            facade._serial.dispatch_line("SIM_REC_SET 1", 1)
+            self.assertEqual(facade.get_state()["rec"], 1)
+            facade._serial.dispatch_line("SIM_REC_SET 0", 1)
+            self.assertEqual(facade.get_state()["rec"], 0)
 
             facade._serial.dispatch_line("SIM_CAM_EVENT af_lock locked=1 focus_dist_cm=220", 1)
             self.assertTrue(facade.get_camera()["camera"]["af_locked"])
@@ -490,9 +720,13 @@ class CameraHttpAndSerialTests(unittest.TestCase):
             facade._serial.dispatch_line("SIM_CAM_EVENT zoom focal_x10=420", 1)
             self.assertAlmostEqual(facade.get_camera()["camera"]["focal_mm"], 42.0, places=1)
 
-            # SIM_CAM_EVENT capture runs asynchronously and writes DSC00002.JPG
+            # SIM_CAM_EVENT capture flash_fired=-1 defers auto-flash to host AE/luma & sends CAM_FLASH fire
+            sent_cmds.clear()
+            facade._camera.update({"flash_mode": "auto", "iso": 100})
+            facade._camera.trigger_flash("charge")
+            facade.scene = "raw_black"
             facade._serial.dispatch_line(
-                "SIM_CAM_EVENT capture flash_fired=0 focal_x10=420 aperture_x10=56 shutter_num=1 shutter_den=250 iso=800",
+                "SIM_CAM_EVENT capture flash_fired=-1 focal_x10=420 aperture_x10=56 shutter_num=1 shutter_den=250 iso=0",
                 1,
             )
             deadline = time.monotonic() + 2.0
@@ -500,6 +734,73 @@ class CameraHttpAndSerialTests(unittest.TestCase):
             while time.monotonic() < deadline and not dsc2.is_file():
                 time.sleep(0.02)
             self.assertTrue(dsc2.is_file())
+            self.assertIn("SD_RESCAN", sent_cmds)
+            self.assertIn("CAM_FLASH fire", sent_cmds)
+            self.assertFalse(any(c.startswith("CAM_SHOT_SYNC") for c in sent_cmds))
+
+            # GET /api/sd/photos lists both DCF photos
+            code, photos_res = self._req(port, "GET", "/api/sd/photos")
+            self.assertEqual(code, 200)
+            assert isinstance(photos_res, dict)
+            self.assertEqual(photos_res["count"], 2)
+            self.assertEqual([p["file"] for p in photos_res["photos"]], ["DSC00001.JPG", "DSC00002.JPG"])
+
+            # SIM_PB_EVENT open/show/close + 8-entry LRU cache + SIM_LOG_STATUS pb=0 fallback
+            facade._serial.dispatch_line("SIM_PB_EVENT open idx=1 total=2 path=DCIM/100MSDCF/DSC00002.JPG", 1)
+            pb_st = facade.get_state()["playback"]
+            self.assertEqual(pb_st, {"active": True, "index": 1, "total": 2, "path": "DCIM/100MSDCF/DSC00002.JPG"})
+            self.assertTrue(facade._pipeline.has_playback_bg())
+            self.assertEqual(len(facade._pb_lru), 1)
+
+            # Create 9 extra small JPEGs to verify LRU caps at 8 entries
+            extra_dir = tmp / "nand" / "sd" / "DCIM" / "100MSDCF"
+            for i in range(3, 12):
+                p_ex = extra_dir / f"DSC000{i:02d}.JPG"
+                Image.new("RGB", (32, 24), (i * 20, 80, 120)).save(p_ex, format="JPEG")
+                facade._serial.dispatch_line(f"SIM_PB_EVENT show idx={i - 1} total=11 path=DCIM/100MSDCF/{p_ex.name}", 1)
+            self.assertLessEqual(len(facade._pb_lru), 8)
+
+            # SIM_LOG_STATUS pb=0 is edge-triggered: in-flight pb=0 right after open must NOT wipe playback;
+            # only a 1 -> 0 transition clears active playback bg as safety fallback.
+            facade._serial.dispatch_line("SIM_LOG_STATUS pb=0", 1)
+            self.assertTrue(facade.get_state()["playback"]["active"])
+            self.assertTrue(facade._pipeline.has_playback_bg())
+            facade._serial.dispatch_line("SIM_LOG_STATUS pb=1", 1)
+            facade._serial.dispatch_line("SIM_LOG_STATUS pb=0", 1)
+            self.assertFalse(facade.get_state()["playback"]["active"])
+            self.assertFalse(facade._pipeline.has_playback_bg())
+
+            # Explicit close clears playback too
+            facade._serial.dispatch_line("SIM_PB_EVENT active=1 index=0 total=11 path=DCIM/100MSDCF/DSC00001.JPG", 1)
+            self.assertTrue(facade._pipeline.has_playback_bg())
+            facade._serial.dispatch_line("SIM_PB_EVENT close", 1)
+            self.assertFalse(facade._pipeline.has_playback_bg())
+
+            # SIM_SD_EVENT remove rejects traversal, removes valid file, invalidates LRU, resyncs shot_count from disk
+            facade._serial.dispatch_line("SIM_SD_EVENT remove ../../etc/passwd", 1)
+            facade._serial.dispatch_line("SIM_SD_EVENT remove DCIM/100MSDCF/DSC00011.JPG", 1)
+            self.assertFalse((extra_dir / "DSC00011.JPG").exists())
+            self.assertFalse(any(k[0].endswith("DSC00011.JPG") for k in facade._pb_lru))
+            self.assertEqual(facade._camera.shot_count, 10)
+            self.assertEqual(facade._camera.last_shot_file, "DSC00010.JPG")
+
+            # SIM_CAM_EVENT cleaning start/done updates camera_summary and logs
+            facade._serial.dispatch_line("SIM_CAM_EVENT cleaning start", 1)
+            self.assertEqual(facade.get_state()["camera_summary"]["cleaning_state"], "running")
+            facade._serial.dispatch_line("SIM_CAM_EVENT cleaning done", 1)
+            self.assertEqual(facade.get_state()["camera_summary"]["cleaning_state"], "done")
+
+            # SIM_SD_EVENT format wipes DCIM (including read-only 0444 protected files) & resyncs stats
+            protected = extra_dir / "DSC00010.JPG"
+            protected.chmod(0o444)
+            facade._serial.dispatch_line("SIM_PB_EVENT open idx=0 total=10 path=DCIM/100MSDCF/DSC00001.JPG", 1)
+            facade._serial.dispatch_line("SIM_SD_EVENT format", 1)
+            self.assertTrue((tmp / "nand" / "sd" / "DCIM").is_dir())
+            self.assertEqual(list((tmp / "nand" / "sd" / "DCIM").iterdir()), [])
+            self.assertFalse(facade.get_state()["playback"]["active"])
+            self.assertEqual(len(facade._pb_lru), 0)
+            self.assertEqual(facade._camera.shot_count, 0)
+            self.assertEqual(facade._camera.last_shot_file, "")
         finally:
             srv.shutdown()
             srv.server_close()
@@ -552,6 +853,117 @@ class CameraHttpAndSerialTests(unittest.TestCase):
             self.assertEqual(cmd_present[idx + 1], f"loader,file={avcam},addr=0x35c6000,force-raw=on")
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_wire_parity_focus_wb_iso_aspect_and_additive_state(self) -> None:
+        from simcore.camera_presets import FOCUS_MODE_TO_WIRE, FW_TO_WB_MODE, WB_MODE_TO_FW
+
+        self.assertEqual(FOCUS_MODE_TO_WIRE["dmf"], 2)
+        self.assertEqual(FOCUS_MODE_TO_WIRE["mf"], 3)
+
+        cam = VirtualCameraStack(model_code="ILCE-ZV-E10")
+        # ZV-E10 defaults to 3:2 aspect ratio
+        self.assertEqual(cam.get_state()["aspect_ratio"], "3:2")
+
+        # ISO clamp covers 40..102400
+        cam.update({"iso": 20})
+        self.assertEqual(cam.get_state()["iso"], 40)
+        cam.update({"iso": 200000})
+        self.assertEqual(cam.get_state()["iso"], 102400)
+        cam.update({"exp_mode": "M", "iso": 50, "shutter_den": 125, "aperture_x10": 40})
+        self.assertEqual(cam.solve_exposure(measured_luma=0.45)["effective_iso"], 50)
+
+        # Full Sony FW WB codes map bidirectionally without collapsing sub-codes
+        for fw_code, expected_mode in (
+            (0x01, "auto"),
+            (0x02, "daylight"),
+            (0x03, "cloudy"),
+            (0x04, "shade"),
+            (0x05, "fluorescent"),
+            (0x06, "fluorescent"),
+            (0x07, "fluorescent"),
+            (0x08, "fluorescent"),
+            (0x09, "tungsten"),
+            (0x0A, "flash"),
+            (0x0B, "custom"),
+            (0x0C, "custom"),
+            (0x0D, "custom"),
+            (0x0E, "ctemp"),
+            (0x12, "underwater"),
+        ):
+            self.assertEqual(FW_TO_WB_MODE[fw_code], expected_mode)
+            cam.apply_guest_cam_state({"wb_fw": str(fw_code)})
+            self.assertEqual(cam.get_state()["wb_mode"], expected_mode)
+            self.assertEqual(cam.get_state()["wb_fw"], fw_code)
+            cmd = cam.build_cam_set_cmd({"wb_mode"})
+            self.assertIn(f"wb_fw={fw_code}", cmd)
+        self.assertEqual(WB_MODE_TO_FW["ctemp"], 0x0E)
+        self.assertEqual(WB_MODE_TO_FW["underwater"], 0x12)
+
+        # Additive SIM_CAM_STATE fields (including DMF, CS override, touch-AF, silent, DRO, HDR)
+        cam.apply_guest_cam_state(
+            {
+                "focus_mode": "2",
+                "metering": "4",
+                "af_area": "8",
+                "drive": "6",
+                "dro": "10",
+                "silent": "1",
+                "ss_still": "2",
+                "ss_movie": "2",
+                "audio_lvl": "18",
+                "aspect": "2",
+                "style": "1",
+                "cs": "6",
+                "pp": "12",
+                "touch_x": "64",
+                "touch_y": "48",
+                "cleaning": "2",
+            }
+        )
+        st = cam.get_state()
+        self.assertEqual(st["focus_mode"], "dmf")
+        self.assertEqual(st["metering"], "spot")
+        self.assertEqual(st["af_area"], 8)
+        self.assertEqual(st["drive_mode"], 6)
+        self.assertEqual(st["dro_level"], 10)
+        self.assertTrue(st["silent_shoot"])
+        self.assertEqual(st["steadyshot_still"], 2)
+        self.assertEqual(st["steadyshot_movie"], 2)
+        self.assertEqual(st["audio_rec_level"], 18)
+        self.assertEqual(st["aspect_ratio"], "16:9")
+        self.assertEqual(st["creative_style"], "bw")
+        self.assertEqual(st["picture_profile"], "slog3")
+        self.assertAlmostEqual(st["af_point"][0], 64 / 639.0, places=3)
+        self.assertAlmostEqual(st["af_point"][1], 48 / 479.0, places=3)
+        self.assertEqual(st["cleaning_state"], "running")
+
+        # Unknown additive codes do not discard valid keys
+        cam.apply_guest_cam_state({"wb_fw": "255", "cs": "99", "metering": "99", "aspect": "99", "audio_lvl": "12"})
+        self.assertEqual(cam.get_state()["audio_rec_level"], 12)
+        self.assertEqual(cam.get_state()["aspect_ratio"], "16:9")
+
+        # Silent shoot string-boolean parsing ("false"/"off" -> False, "true"/"1" -> True)
+        cam.update({"silent_shoot": "false"})
+        self.assertFalse(cam.get_state()["silent_shoot"])
+        cam.update({"silent_shoot": "off"})
+        self.assertFalse(cam.get_state()["silent_shoot"])
+        cam.update({"silent_shoot": "1"})
+        self.assertTrue(cam.get_state()["silent_shoot"])
+
+        # Silent shoot suppresses shutter blackout and flash interlock
+        cam.update({"flash_mode": "fill", "silent_shoot": True})
+        cam.trigger_flash("charge")
+        self.assertFalse(cam.should_fire_flash(measured_luma=0.1))
+        cam._blackout_start_ts = time.monotonic()
+        self.assertEqual(cam.get_transient_effect()[1], 0.0)
+
+        # DRO visibly lifts dark shadows compared to DRO off
+        dark = bytes([30, 30, 30] * (64 * 48))
+        cam.update({"creative_style": "std", "picture_profile": "off", "dro_level": 0, "exp_mode": "P", "ev_comp": 0.0, "wb_mode": "auto"})
+        base_out, _, _ = cam.process_rgb24(dark, 64, 48)
+        cam.update({"dro_level": 6})
+        dro_out, _, _ = cam.process_rgb24(dark, 64, 48)
+        self.assertGreater(_mean_rgb(dro_out)[0], _mean_rgb(base_out)[0] + 4.0)
 
 
 if __name__ == "__main__":

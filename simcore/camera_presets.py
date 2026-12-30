@@ -11,7 +11,7 @@ from typing import Any
 
 EXP_MODES: tuple[str, ...] = ("AUTO", "P", "A", "S", "M")
 METERING_MODES: tuple[str, ...] = ("multi", "center", "spot")
-FOCUS_MODES: tuple[str, ...] = ("af-s", "af-c", "mf")
+FOCUS_MODES: tuple[str, ...] = ("af-s", "af-c", "dmf", "mf")
 FLASH_MODES: tuple[str, ...] = ("off", "auto", "fill", "slow", "rear", "wireless")
 FLASH_POWERS: tuple[str, ...] = ("auto", "1/1", "1/2", "1/4", "1/8", "1/16", "1/32", "1/64", "1/128")
 WB_MODES: tuple[str, ...] = (
@@ -23,6 +23,8 @@ WB_MODES: tuple[str, ...] = (
     "fluorescent",
     "flash",
     "custom",
+    "ctemp",
+    "underwater",
 )
 CREATIVE_STYLES: tuple[str, ...] = (
     "std",
@@ -40,6 +42,7 @@ CREATIVE_STYLES: tuple[str, ...] = (
     "fl",
     "in",
     "sh",
+    "autumn",
 )
 PICTURE_PROFILES: tuple[str, ...] = (
     "off",
@@ -68,10 +71,16 @@ WB_MODE_KELVIN: dict[str, int] = {
     "fluorescent": 4000,
     "flash": 5500,
     "custom": 5500,
+    "ctemp": 5500,
+    "underwater": 4800,
 }
 
 ISO_STEPS: tuple[int, ...] = (
     0,
+    40,
+    50,
+    64,
+    80,
     100,
     125,
     160,
@@ -100,6 +109,9 @@ ISO_STEPS: tuple[int, ...] = (
     32000,
     40000,
     51200,
+    64000,
+    80000,
+    102400,
 )
 
 # Standard 1/3-stop shutter speeds from 1/4000s to 30s as (numerator, denominator)
@@ -190,11 +202,107 @@ APERTURE_STEPS: tuple[int, ...] = (
 EXP_MODE_TO_WIRE: dict[str, int] = {"AUTO": 0, "P": 1, "A": 2, "S": 3, "M": 4}
 WIRE_TO_EXP_MODE: dict[int, str] = {v: k for k, v in EXP_MODE_TO_WIRE.items()}
 
-WB_MODE_TO_WIRE: dict[str, int] = {m: i for i, m in enumerate(WB_MODES)}
-WIRE_TO_WB_MODE: dict[int, str] = {i: m for i, m in enumerate(WB_MODES)}
+WB_MODE_TO_WIRE: dict[str, int] = {
+    "auto": 0,
+    "daylight": 1,
+    "shade": 2,
+    "cloudy": 3,
+    "tungsten": 4,
+    "fluorescent": 5,
+    "flash": 6,
+    "custom": 7,
+    "ctemp": 7,
+    "underwater": 1,
+}
+WIRE_TO_WB_MODE: dict[int, str] = {
+    0: "auto",
+    1: "daylight",
+    2: "shade",
+    3: "cloudy",
+    4: "tungsten",
+    5: "fluorescent",
+    6: "flash",
+    7: "custom",
+}
 
+# Sony firmware ModelCamera (0x0b info 0x13 key 0x138) WB enum codes
+WB_MODE_TO_FW: dict[str, int] = {
+    "auto": 0x01,
+    "daylight": 0x02,
+    "cloudy": 0x03,
+    "shade": 0x04,
+    "fluorescent": 0x05,  # Fluor 0
+    "tungsten": 0x09,
+    "flash": 0x0A,
+    "custom": 0x0B,       # Custom 1
+    "ctemp": 0x0E,
+    "underwater": 0x12,
+}
+FW_TO_WB_MODE: dict[int, str] = {
+    0x01: "auto",
+    0x02: "daylight",
+    0x03: "cloudy",
+    0x04: "shade",
+    0x05: "fluorescent",
+    0x06: "fluorescent",
+    0x07: "fluorescent",
+    0x08: "fluorescent",
+    0x09: "tungsten",
+    0x0A: "flash",
+    0x0B: "custom",
+    0x0C: "custom",
+    0x0D: "custom",
+    0x0E: "ctemp",
+    0x12: "underwater",
+}
+
+# Legacy host/guest wire table (kept intact for backwards compatibility with style=...)
 STYLE_TO_WIRE: dict[str, int] = {s: i + 1 for i, s in enumerate(CREATIVE_STYLES)}
 WIRE_TO_STYLE: dict[int, str] = {0: "std", **{i + 1: s for i, s in enumerate(CREATIVE_STYLES)}}
+
+# Sony firmware ModelCamera (0x0b info 0x28 key 0x181) Creative Style enum codes (cs=...)
+STYLE_TO_CS_FW: dict[str, int] = {
+    "std": 1,
+    "vivid": 2,
+    "neutral": 3,
+    "portrait": 4,
+    "landscape": 5,
+    "bw": 6,
+    "clear": 7,
+    "deep": 8,
+    "light": 9,
+    "sunset": 10,
+    "night": 11,
+    "autumn": 12,
+    "sepia": 13,
+}
+CS_FW_TO_STYLE: dict[int, str] = {v: k for k, v in STYLE_TO_CS_FW.items()}
+
+# Sony firmware ModelStillRec (0x0f info 0x16 key 0x156) Aspect Ratio enum codes
+ASPECT_TO_WIRE: dict[str, int] = {"4:3": 0, "3:2": 1, "16:9": 2, "1:1": 3}
+WIRE_TO_ASPECT: dict[int, str] = {v: k for k, v in ASPECT_TO_WIRE.items()}
+
+# Sony firmware ModelCamera (0x0b info 0x2b key 0x195) Metering Mode enum codes
+METERING_TO_FW: dict[str, int] = {"multi": 1, "center": 3, "spot": 4}
+FW_TO_METERING: dict[int, str] = {0: "multi", 1: "multi", 3: "center", 4: "spot", 5: "multi", 6: "spot"}
+
+# DRO / Auto HDR wire level -> (shadow_boost, highlight_cut) grading delta
+DRO_LEVEL_GRADING: dict[int, tuple[int, int]] = {
+    0: (0, 0),
+    1: (2, -1),   # DRO Auto
+    2: (1, -1),   # DRO Lv1
+    3: (2, -1),   # DRO Lv2
+    4: (3, -2),   # DRO Lv3
+    5: (4, -2),   # DRO Lv4
+    6: (5, -3),   # DRO Lv5
+    7: (3, -2),   # Auto HDR Auto
+    8: (2, -1),   # Auto HDR 1EV
+    9: (3, -2),   # Auto HDR 2EV
+    10: (4, -2),  # Auto HDR 3EV
+    11: (5, -3),  # Auto HDR 4EV
+    12: (6, -4),  # Auto HDR 5EV
+    13: (7, -4),  # Auto HDR 6EV
+}
 
 PP_TO_WIRE: dict[str, int] = {p: i for i, p in enumerate(PICTURE_PROFILES)}
 WIRE_TO_PP: dict[int, str] = {i: p for i, p in enumerate(PICTURE_PROFILES)}
@@ -202,8 +310,8 @@ WIRE_TO_PP: dict[int, str] = {i: p for i, p in enumerate(PICTURE_PROFILES)}
 FLASH_MODE_TO_WIRE: dict[str, int] = {m: i for i, m in enumerate(FLASH_MODES)}
 WIRE_TO_FLASH_MODE: dict[int, str] = {i: m for i, m in enumerate(FLASH_MODES)}
 
-FOCUS_MODE_TO_WIRE: dict[str, int] = {m: i for i, m in enumerate(FOCUS_MODES)}
-WIRE_TO_FOCUS_MODE: dict[int, str] = {0: "af-s", 1: "af-c", 2: "mf", 3: "mf"}
+FOCUS_MODE_TO_WIRE: dict[str, int] = {"af-s": 0, "af-c": 1, "dmf": 2, "mf": 3}
+WIRE_TO_FOCUS_MODE: dict[int, str] = {0: "af-s", 1: "af-c", 2: "dmf", 3: "mf"}
 
 FLASH_SYNC_MAX_DEN = 160
 FLASH_RECYCLE_SECONDS = 0.80
@@ -228,7 +336,7 @@ def clamp_i(val: int, lo: int, hi: int) -> int:
 
 def snap_iso(iso: float) -> int:
     cands = [x for x in ISO_STEPS if x > 0]
-    return min(cands, key=lambda x: abs(math.log2(x) - math.log2(max(100.0, iso))))
+    return min(cands, key=lambda x: abs(math.log2(x) - math.log2(max(40.0, iso))))
 
 
 def snap_aperture(ap_x10: int, min_open: int, max_closed: int) -> int:

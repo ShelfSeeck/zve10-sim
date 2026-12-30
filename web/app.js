@@ -19,12 +19,22 @@ import {
   pollState,
   pollTargets,
   renderCameraDrawer,
+  renderLcdOverlayState,
   setupStreamRecovery,
+  showBootOverlay,
+  tempPresetFromRaw,
 } from './js/monitor.js';
 
 const state = {
   currentModel: 'zve10',
   powered: true,
+  powerPending: false,
+  reloadPending: false,
+  factoryResetPending: false,
+  modelSwitchPending: false,
+  modelDetecting: null,
+  pendingReload: false,
+  wasOffline: false,
   syncedInitial: false,
   ready: false,
   booting: true,
@@ -35,14 +45,26 @@ const state = {
   scene: 'scenic',
   flipped: 0,
   rec: 0,
-  expMode: 1,
   lastPluginLog: '',
   lastHarnessLog: '',
+  lastShotCount: null,
+  camCapturePending: 0,
+  camReqSeq: 0,
+  stateReqSeq: 0,
+  logsReqSeq: 0,
+  targetsReqSeq: 0,
+  stateInFlight: false,
+  logsInFlight: false,
+  targetsInFlight: false,
+  camInFlight: false,
+  lastTargetsPollAt: 0,
   logsOpen: false,
   doctorOpen: false,
   camOpen: false,
   streamErrors: 0,
   onModelDetected: null,
+  onSyncBodyState: null,
+  onShutterCapture: null,
 };
 
 const el = {
@@ -76,6 +98,7 @@ const el = {
   btnToggleLogs: $('#btn-toggle-logs'),
   logsDrawer: $('#logs-drawer'),
   logStatusGrid: $('#log-status-grid'),
+  logsError: $('#logs-error'),
   pluginLogBox: $('#plugin-log-box'),
   harnessLogBox: $('#harness-log-box'),
   btnToggleCam: $('#btn-toggle-cam'),
@@ -94,6 +117,7 @@ const el = {
   camAperture: $('#cam-aperture'),
   camEv: $('#cam-ev'),
   camEvVal: $('#cam-ev-val'),
+  camAeReadout: $('#cam-ae-readout'),
   camLens: $('#cam-lens'),
   camFocal: $('#cam-focal'),
   camFocalVal: $('#cam-focal-val'),
@@ -110,11 +134,17 @@ const el = {
   camStyle: $('#cam-style'),
   camPp: $('#cam-pp'),
   camContrast: $('#cam-contrast'),
+  camContrastVal: $('#cam-contrast-val'),
   camSaturation: $('#cam-saturation'),
+  camSaturationVal: $('#cam-saturation-val'),
   camHighlights: $('#cam-highlights'),
+  camHighlightsVal: $('#cam-highlights-val'),
   camShadows: $('#cam-shadows'),
+  camShadowsVal: $('#cam-shadows-val'),
   camFade: $('#cam-fade'),
+  camFadeVal: $('#cam-fade-val'),
   camGrain: $('#cam-grain'),
+  camGrainVal: $('#cam-grain-val'),
   camLutPath: $('#cam-lut-path'),
   btnCamLutLoad: $('#btn-cam-lut-load'),
   btnCamLutClear: $('#btn-cam-lut-clear'),
@@ -128,19 +158,69 @@ const TEMP_MAP = {
   danger: { box: 352, batt: 136 },
 };
 
+function setButtonsDisabled(selector, disabled) {
+  for (const btn of document.querySelectorAll(selector)) {
+    btn.disabled = disabled;
+  }
+}
+
 async function triggerReload() {
-  el.lcdOverlay.hidden = false;
-  el.lcdOverlayText.textContent = '重启中…';
-  const payload = { profile: state.profile, lang: state.lang };
-  const customPath = el.inputCustomSo.value.trim();
-  if (state.profile === 'custom') {
-    payload.plugins = customPath ? customPath.split(',').map((s) => s.trim()).filter(Boolean) : [];
+  if (state.reloadPending) return;
+  state.reloadPending = true;
+  const btnReload = $('#btn-reload');
+  if (btnReload) btnReload.disabled = true;
+  if (el.btnOverlayReboot) el.btnOverlayReboot.disabled = true;
+  showBootOverlay(el, '重启中…');
+  try {
+    const requestedProfile = state.profile;
+    const payload = { profile: state.profile, lang: state.lang };
+    const customPath = el.inputCustomSo.value.trim();
+    if (state.profile === 'custom') {
+      payload.plugins = customPath ? customPath.split(',').map((s) => s.trim()).filter(Boolean) : [];
+    }
+    const res = await apiPost('/api/reload', payload);
+    if (!res.ok) {
+      showToast(el.toastRegion, `重启失败: ${res.error || '路径无效'}`);
+      const polled = await pollState(state, el);
+      if (!polled) {
+        renderLcdOverlayState(el, { visible: true, mode: 'fault', text: '离线，请检查后端服务', showReboot: true });
+      }
+      return;
+    }
+    state.pendingReload = false;
+    if (res.profile) {
+      state.profile = res.profile;
+      updatePressedGroup('[data-profile]', (b) => b.dataset.profile === state.profile);
+      el.inputCustomSo.hidden = state.profile !== 'custom';
+      if (requestedProfile === 'custom' && res.profile === 'stock') {
+        showToast(el.toastRegion, '未填写外置 .so 路径，已回退为原厂模式');
+      }
+    }
+  } finally {
+    state.reloadPending = false;
+    if (btnReload) btnReload.disabled = false;
+    if (el.btnOverlayReboot) el.btnOverlayReboot.disabled = false;
   }
-  const res = await apiPost('/api/reload', payload);
-  if (!res.ok) {
-    el.lcdOverlay.hidden = Boolean(state.ready);
-    showToast(el.toastRegion, `重启失败: ${res.error || '路径无效'}`);
+}
+
+async function applySimAction(patch, { label, requiresPower = true, rollback, onSync }) {
+  const res = await apiPost('/api/sim', patch);
+  if (res?.ok === false) {
+    rollback?.();
+    showToast(el.toastRegion, `${label}失败: ${res.error || '未知错误'}`);
+    return null;
   }
+  onSync?.(res);
+  if (requiresPower && (res?.powered === false || res?.faulted === true)) {
+    showToast(el.toastRegion, `${label}未生效（当前已关机或固件异常）`);
+    return null;
+  }
+  return res;
+}
+
+function getPressedValue(selector, key) {
+  const btn = document.querySelector(`${selector}[aria-pressed="true"]`);
+  return btn?.dataset?.[key] ?? null;
 }
 
 function openDoctorDrawer() {
@@ -162,7 +242,9 @@ function bindStripControls() {
   el.stripWrap?.addEventListener('click', (e) => {
     const profBtn = e.target.closest('[data-profile]');
     if (profBtn) {
-      state.profile = profBtn.dataset.profile;
+      const nextProfile = profBtn.dataset.profile;
+      if (nextProfile !== state.profile) state.pendingReload = true;
+      state.profile = nextProfile;
       updatePressedGroup('[data-profile]', (b) => b.dataset.profile === state.profile);
       el.inputCustomSo.hidden = state.profile !== 'custom';
       return;
@@ -170,22 +252,62 @@ function bindStripControls() {
 
     const langBtn = e.target.closest('[data-lang]');
     if (langBtn) {
-      state.lang = langBtn.dataset.lang;
+      if (langBtn.disabled || langBtn.hidden) return;
+      const nextLang = langBtn.dataset.lang;
+      const changed = nextLang !== state.lang;
+      state.lang = nextLang;
+      if (changed) state.pendingReload = true;
       updatePressedGroup('[data-lang]', (b) => b === langBtn);
+      if (changed) showToast(el.toastRegion, '已切换语言，点击「重启」后生效');
       return;
     }
 
     const sceneBtn = e.target.closest('[data-scene]');
     if (sceneBtn) {
+      const prevScene = state.scene;
+      const nextScene = sceneBtn.dataset.scene;
       updatePressedGroup('[data-scene]', (b) => b === sceneBtn);
-      apiPost('/api/sim', { scene: sceneBtn.dataset.scene });
+      state.scene = nextScene;
+      applySimAction(
+        { scene: nextScene },
+        {
+          label: '切换场景',
+          requiresPower: false,
+          rollback: () => {
+            state.scene = prevScene;
+            updatePressedGroup('[data-scene]', (b) => b.dataset.scene === prevScene);
+          },
+          onSync: (res) => {
+            if (res?.scene) {
+              state.scene = res.scene;
+              updatePressedGroup('[data-scene]', (b) => b.dataset.scene === res.scene);
+            }
+          },
+        },
+      );
       return;
     }
 
     const expBtn = e.target.closest('[data-exp]');
     if (expBtn) {
+      const prevExp = getPressedValue('[data-exp]', 'exp');
       updatePressedGroup('[data-exp]', (b) => b === expBtn);
-      apiPost('/api/sim', { exp_mode: Number(expBtn.dataset.exp) });
+      applySimAction(
+        { exp_mode: Number(expBtn.dataset.exp) },
+        {
+          label: '模式切换',
+          rollback: () => {
+            if (prevExp !== null) updatePressedGroup('[data-exp]', (b) => b.dataset.exp === prevExp);
+          },
+          onSync: (res) => {
+            if (typeof res?.exp_mode === 'number') {
+              updatePressedGroup('[data-exp]', (b) => Number(b.dataset.exp) === res.exp_mode);
+            }
+          },
+        },
+      ).then((res) => {
+        if (res && state.camOpen) pollCamera(state, el, true);
+      });
       return;
     }
 
@@ -193,39 +315,108 @@ function bindStripControls() {
     if (tempBtn) {
       const t = TEMP_MAP[tempBtn.dataset.tempPreset];
       if (!t) return;
+      const prevTemp = getPressedValue('[data-temp-preset]', 'tempPreset');
       updatePressedGroup('[data-temp-preset]', (b) => b === tempBtn);
-      apiPost('/api/sim', { temp_box_raw: t.box, temp_batt_f: t.batt });
+      applySimAction(
+        { temp_box_raw: t.box, temp_batt_f: t.batt },
+        {
+          label: '温度预设',
+          rollback: () => {
+            if (prevTemp !== null) {
+              updatePressedGroup('[data-temp-preset]', (b) => b.dataset.tempPreset === prevTemp);
+            }
+          },
+          onSync: (res) => {
+            if (typeof res?.temp_box_raw === 'number') {
+              const preset = tempPresetFromRaw(res.temp_box_raw);
+              updatePressedGroup('[data-temp-preset]', (b) => b.dataset.tempPreset === preset);
+            }
+          },
+        },
+      );
     }
   });
 
   $('#btn-reload')?.addEventListener('click', triggerReload);
   el.btnOverlayReboot?.addEventListener('click', triggerReload);
 
-  $('#btn-factory-reset')?.addEventListener('click', async () => {
-    el.lcdOverlay.hidden = false;
-    el.lcdOverlayText.textContent = '出厂复位中…';
-    state.profile = 'stock';
-    el.inputCustomSo.value = '';
-    el.inputCustomSo.hidden = true;
-    updatePressedGroup('[data-profile]', (b) => b.dataset.profile === 'stock');
-    const res = await apiPost('/api/device/factory_reset', { lang: state.lang });
-    if (!res.ok) {
-      el.lcdOverlay.hidden = Boolean(state.ready);
-      showToast(el.toastRegion, `出厂复位失败: ${res.error || '未知错误'}`);
+  const btnFactoryReset = $('#btn-factory-reset');
+  btnFactoryReset?.addEventListener('click', async () => {
+    if (state.factoryResetPending) return;
+    if (typeof window.confirm === 'function' && !window.confirm('确认执行出厂复位？这将清除持久化数据并重新启动。')) {
+      return;
+    }
+    state.factoryResetPending = true;
+    btnFactoryReset.disabled = true;
+    showBootOverlay(el, '出厂复位中…');
+    try {
+      const res = await apiPost('/api/device/factory_reset', { lang: state.lang });
+      if (!res.ok) {
+        showToast(el.toastRegion, `出厂复位失败: ${res.error || '未知错误'}`);
+        const polled = await pollState(state, el);
+        if (!polled) {
+          renderLcdOverlayState(el, { visible: true, mode: 'fault', text: '离线，请检查后端服务', showReboot: true });
+        }
+        return;
+      }
+      state.pendingReload = false;
+      state.profile = 'stock';
+      el.inputCustomSo.value = '';
+      el.inputCustomSo.hidden = true;
+      updatePressedGroup('[data-profile]', (b) => b.dataset.profile === 'stock');
+    } finally {
+      state.factoryResetPending = false;
+      btnFactoryReset.disabled = false;
     }
   });
 
   el.btnFlip?.addEventListener('click', () => {
-    state.flipped = state.flipped ? 0 : 1;
-    el.lcdFrame.dataset.flipped = String(state.flipped);
-    el.btnFlip.setAttribute('aria-pressed', state.flipped ? 'true' : 'false');
-    apiPost('/api/sim', { flip: state.flipped });
+    const prev = state.flipped;
+    const next = prev ? 0 : 1;
+    state.flipped = next;
+    el.lcdFrame.dataset.flipped = String(next);
+    el.btnFlip.setAttribute('aria-pressed', next ? 'true' : 'false');
+    applySimAction(
+      { flip: next },
+      {
+        label: '翻转屏幕',
+        rollback: () => {
+          state.flipped = prev;
+          el.lcdFrame.dataset.flipped = String(prev);
+          el.btnFlip.setAttribute('aria-pressed', prev ? 'true' : 'false');
+        },
+        onSync: (res) => {
+          if (typeof res?.flipped === 'number') {
+            state.flipped = res.flipped;
+            el.lcdFrame.dataset.flipped = String(res.flipped);
+            el.btnFlip.setAttribute('aria-pressed', res.flipped ? 'true' : 'false');
+          }
+        },
+      },
+    );
   });
 
   el.btnRecSim?.addEventListener('click', () => {
-    state.rec = state.rec ? 0 : 1;
-    el.btnRecSim.setAttribute('aria-pressed', state.rec ? 'true' : 'false');
-    apiPost('/api/sim', { rec: state.rec });
+    const prev = state.rec;
+    const next = prev ? 0 : 1;
+    state.rec = next;
+    el.btnRecSim.setAttribute('aria-pressed', next ? 'true' : 'false');
+    applySimAction(
+      { rec: next },
+      {
+        label: '切换录制',
+        rollback: () => {
+          state.rec = prev;
+          el.btnRecSim.setAttribute('aria-pressed', prev ? 'true' : 'false');
+        },
+        onSync: (res) => {
+          if (typeof res?.rec === 'number') {
+            state.rec = res.rec;
+            el.btnRecSim.setAttribute('aria-pressed', res.rec ? 'true' : 'false');
+          }
+        },
+      },
+    );
   });
 
   el.btnToggleLogs?.addEventListener('click', () => {
@@ -248,33 +439,6 @@ function bindStripControls() {
   el.btnRefreshDoctor?.addEventListener('click', () => pollDoctor(el));
 }
 
-const DEFAULT_CAMERA_PATCH = {
-  exp_mode: 'P',
-  iso: 0,
-  shutter_num: 1,
-  shutter_den: 125,
-  aperture_x10: 35,
-  ev_comp: 0,
-  lens_preset: 'sel1650',
-  focal_mm: 24,
-  focus_mode: 'af-s',
-  focus_dist_m: 2.0,
-  flash_mode: 'auto',
-  flash_comp: 0,
-  wb_mode: 'auto',
-  wb_kelvin: 5500,
-  wb_ab: 0,
-  wb_gm: 0,
-  creative_style: 'std',
-  picture_profile: 'off',
-  contrast: 0,
-  saturation: 0,
-  highlights: 0,
-  shadows: 0,
-  fade: 0,
-  grain: 0,
-};
-
 function triggerLcdFlashFx(isFlash) {
   if (!el.lcdFlashFx) return;
   const cls = isFlash ? 'is-flashing' : 'is-shutter';
@@ -285,9 +449,16 @@ function triggerLcdFlashFx(isFlash) {
 }
 
 async function applyCameraPatch(patch) {
+  const seq = (state.camReqSeq = (state.camReqSeq || 0) + 1);
   const res = await setCamera(patch);
-  if (res?.ok && res.camera) {
-    renderCameraDrawer(state, el, res.camera);
+  if (res?.unsupported || seq !== state.camReqSeq) return;
+  if (!res?.ok) {
+    showToast(el.toastRegion, `参数更新失败: ${res?.error || '未知错误'}`);
+    await pollCamera(state, el, true);
+    return;
+  }
+  if (res.camera) {
+    renderCameraDrawer(state, el, res.camera, { force: true });
   }
 }
 
@@ -300,25 +471,46 @@ function bindCameraControls() {
   });
 
   el.btnCamCapture?.addEventListener('click', async () => {
-    const res = await captureStill();
-    if (res?.unsupported) return;
-    if (!res?.ok) {
-      showToast(el.toastRegion, `拍摄失败: ${res?.error || '未知错误'}`);
-      return;
+    if (state.camCapturePending) return;
+    state.camCapturePending += 1;
+    el.btnCamCapture.disabled = true;
+    const seq = (state.camReqSeq = (state.camReqSeq || 0) + 1);
+    try {
+      const res = await captureStill();
+      if (res?.unsupported) return;
+      if (!res?.ok) {
+        showToast(el.toastRegion, `拍摄失败: ${res?.error || '未知错误'}`);
+        return;
+      }
+      if (typeof res.camera?.shot_count === 'number') {
+        state.lastShotCount = res.camera.shot_count;
+      }
+      triggerLcdFlashFx(Boolean(res.flash_fired));
+      if (seq === state.camReqSeq) {
+        if (res.camera) renderCameraDrawer(state, el, res.camera, { force: true });
+        if (el.camLastShot && res.file) el.camLastShot.textContent = res.file;
+      }
+      showToast(el.toastRegion, `已拍摄: ${res.file || 'DSC.JPG'}`);
+    } finally {
+      state.camCapturePending = Math.max(0, state.camCapturePending - 1);
+      el.btnCamCapture.disabled = state.camCapturePending > 0;
     }
-    triggerLcdFlashFx(Boolean(res.flash_fired));
-    if (res.camera) renderCameraDrawer(state, el, res.camera);
-    if (el.camLastShot && res.file) el.camLastShot.textContent = res.file;
-    showToast(el.toastRegion, `已拍摄: ${res.file || 'DSC.JPG'}`);
   });
 
   el.btnCamFlashTest?.addEventListener('click', async () => {
+    const seq = (state.camReqSeq = (state.camReqSeq || 0) + 1);
     const res = await triggerFlash('test');
     if (res?.unsupported) return;
-    if (res?.ok) {
-      triggerLcdFlashFx(true);
-      if (res.camera) renderCameraDrawer(state, el, res.camera);
+    if (!res?.ok) {
+      showToast(el.toastRegion, `闪光测试失败: ${res?.error || '未知错误'}`);
+      return;
     }
+    if (res.flash_fired === true) {
+      triggerLcdFlashFx(true);
+    } else {
+      showToast(el.toastRegion, '闪光未触发');
+    }
+    if (seq === state.camReqSeq && res.camera) renderCameraDrawer(state, el, res.camera, { force: true });
   });
 
   const bindSelect = (node, toPatch) => {
@@ -340,34 +532,53 @@ function bindCameraControls() {
   bindSelect(el.camPp, (v) => ({ picture_profile: v }));
 
   const bindRange = (node, valNode, fmtFn, toPatch) => {
-    node?.addEventListener('input', () => {
+    if (!node) return;
+    const clearEditing = () => {
+      if (node.dataset) delete node.dataset.editing;
+    };
+    node.addEventListener('pointerdown', () => {
+      if (node.dataset) node.dataset.editing = '1';
+    });
+    node.addEventListener('input', () => {
+      if (node.dataset) node.dataset.editing = '1';
       if (valNode && fmtFn) valNode.textContent = fmtFn(Number(node.value));
     });
-    node?.addEventListener('change', () => applyCameraPatch(toPatch(Number(node.value))));
+    node.addEventListener('change', () => {
+      clearEditing();
+      applyCameraPatch(toPatch(Number(node.value)));
+    });
+    node.addEventListener('pointerup', clearEditing);
+    node.addEventListener('pointercancel', clearEditing);
+    node.addEventListener('blur', clearEditing);
   };
 
+  const fmtSigned = (v) => `${Math.round(v) > 0 ? '+' : ''}${Math.round(v)}`;
   bindRange(el.camFlashComp, el.camFlashCompVal, (v) => `${v > 0 ? '+' : ''}${v.toFixed(1)}`, (v) => ({ flash_comp: v }));
   bindRange(el.camEv, el.camEvVal, (v) => `${v > 0 ? '+' : ''}${v.toFixed(1)}`, (v) => ({ ev_comp: v }));
   bindRange(el.camFocal, el.camFocalVal, (v) => `${Math.round(v)}mm`, (v) => ({ focal_mm: v }));
   bindRange(el.camFocusDist, el.camFocusDistVal, (v) => `${v.toFixed(2)}m`, (v) => ({ focus_dist_m: v }));
   bindRange(el.camWbKelvin, el.camWbKelvinVal, (v) => `${Math.round(v)}K`, (v) => ({ wb_kelvin: v }));
-  bindRange(el.camWbAb, el.camWbAbVal, (v) => `${v > 0 ? '+' : ''}${Math.round(v)}`, (v) => ({ wb_ab: v }));
-  bindRange(el.camWbGm, el.camWbGmVal, (v) => `${v > 0 ? '+' : ''}${Math.round(v)}`, (v) => ({ wb_gm: v }));
+  bindRange(el.camWbAb, el.camWbAbVal, fmtSigned, (v) => ({ wb_ab: v }));
+  bindRange(el.camWbGm, el.camWbGmVal, fmtSigned, (v) => ({ wb_gm: v }));
 
-  bindRange(el.camContrast, null, null, (v) => ({ contrast: v }));
-  bindRange(el.camSaturation, null, null, (v) => ({ saturation: v }));
-  bindRange(el.camHighlights, null, null, (v) => ({ highlights: v }));
-  bindRange(el.camShadows, null, null, (v) => ({ shadows: v }));
-  bindRange(el.camFade, null, null, (v) => ({ fade: v }));
-  bindRange(el.camGrain, null, null, (v) => ({ grain: v }));
+  bindRange(el.camContrast, el.camContrastVal, fmtSigned, (v) => ({ contrast: v }));
+  bindRange(el.camSaturation, el.camSaturationVal, fmtSigned, (v) => ({ saturation: v }));
+  bindRange(el.camHighlights, el.camHighlightsVal, fmtSigned, (v) => ({ highlights: v }));
+  bindRange(el.camShadows, el.camShadowsVal, fmtSigned, (v) => ({ shadows: v }));
+  bindRange(el.camFade, el.camFadeVal, (v) => String(Math.round(v)), (v) => ({ fade: v }));
+  bindRange(el.camGrain, el.camGrainVal, (v) => String(Math.round(v)), (v) => ({ grain: v }));
 
   el.btnCamLutLoad?.addEventListener('click', async () => {
     const path = el.camLutPath?.value.trim();
-    if (!path) return;
+    if (!path) {
+      showToast(el.toastRegion, '请输入 .cube LUT 路径');
+      return;
+    }
+    const seq = (state.camReqSeq = (state.camReqSeq || 0) + 1);
     const res = await setCameraLut({ path });
-    if (res?.unsupported) return;
+    if (res?.unsupported || seq !== state.camReqSeq) return;
     if (res?.ok && res.camera) {
-      renderCameraDrawer(state, el, res.camera);
+      renderCameraDrawer(state, el, res.camera, { force: true });
       showToast(el.toastRegion, `LUT 已加载: ${res.camera.lut_name || path}`);
     } else {
       showToast(el.toastRegion, `LUT 加载失败: ${res?.error || '路径无效'}`);
@@ -376,14 +587,24 @@ function bindCameraControls() {
 
   el.btnCamLutClear?.addEventListener('click', async () => {
     if (el.camLutPath) el.camLutPath.value = '';
+    const seq = (state.camReqSeq = (state.camReqSeq || 0) + 1);
     const res = await setCameraLut({ clear: true });
-    if (res?.ok && res.camera) renderCameraDrawer(state, el, res.camera);
+    if (res?.unsupported || seq !== state.camReqSeq) return;
+    if (!res?.ok) {
+      showToast(el.toastRegion, `LUT 清除失败: ${res?.error || '未知错误'}`);
+      return;
+    }
+    if (res.camera) renderCameraDrawer(state, el, res.camera, { force: true });
   });
 
   el.btnCamReset?.addEventListener('click', async () => {
     if (el.camLutPath) el.camLutPath.value = '';
-    await setCameraLut({ clear: true });
-    await applyCameraPatch(DEFAULT_CAMERA_PATCH);
+    state.camReqSeq = (state.camReqSeq || 0) + 1;
+    const lutRes = await setCameraLut({ clear: true });
+    if (lutRes && !lutRes.ok && !lutRes.unsupported) {
+      showToast(el.toastRegion, `LUT 清除失败: ${lutRes.error || '未知错误'}`);
+    }
+    await applyCameraPatch({ reset: true });
   });
 }
 
@@ -395,65 +616,125 @@ async function applyTargetSchema(renderer) {
       el.btnPower = $('#btn-power');
       state.currentModel = normalized.id;
       document.title = normalized.name || `Sony ${normalized.id.toUpperCase()}`;
+      const langs = normalized.capabilities?.langs;
+      if (Array.isArray(langs) && langs.length && !langs.includes(state.lang)) {
+        state.lang = langs[0];
+        updatePressedGroup('[data-lang]', (b) => b.dataset.lang === state.lang);
+      }
+      updatePressedGroup('[data-model]', (b) => b.dataset.model === state.currentModel);
+      return true;
     }
   } catch {
     showToast(el.toastRegion, '加载机身布局失败');
   }
+  return false;
 }
 
 function bindModelRow(renderer) {
   el.modelRow?.addEventListener('click', async (e) => {
     const btn = e.target.closest('[data-model]');
-    if (!btn) return;
+    if (!btn || state.modelSwitchPending) return;
     const model = btn.dataset.model;
     if (!model || model === state.currentModel) return;
 
+    state.modelSwitchPending = true;
+    setButtonsDisabled('[data-model]', true);
     updatePressedGroup('[data-model]', (b) => b.dataset.model === model);
-    const res = await apiPost('/api/target/switch', { model });
-    if (!res.ok) {
-      showToast(el.toastRegion, `切换机型失败: ${res.error || '未知错误'}`);
-      updatePressedGroup('[data-model]', (b) => b.dataset.model === state.currentModel);
-      return;
-    }
+    showBootOverlay(el, '切换机型中…');
+    try {
+      const res = await apiPost('/api/target/switch', { model });
+      if (!res.ok) {
+        showToast(el.toastRegion, `切换机型失败: ${res.error || '未知错误'}`);
+        updatePressedGroup('[data-model]', (b) => b.dataset.model === state.currentModel);
+        await pollState(state, el);
+        return;
+      }
 
-    state.currentModel = model;
-    state.syncedInitial = false;
-    await applyTargetSchema(renderer);
-    await Promise.all([pollTargets(state, el), pollState(state, el)]);
-    kickStream(state, el);
-    if (state.doctorOpen) pollDoctor(el);
+      if (state.pendingReload) {
+        state.pendingReload = false;
+        showToast(el.toastRegion, '切换机型已同步后端当前语言/插件配置');
+      }
+      state.syncedInitial = false;
+      state.lastShotCount = null;
+      await applyTargetSchema(renderer);
+      await Promise.all([pollTargets(state, el), pollState(state, el)]);
+      state.lastTargetsPollAt = Date.now();
+      if (state.camOpen) pollCamera(state, el, true);
+      if (state.powered !== false) kickStream(state, el, { force: true });
+      if (state.doctorOpen) pollDoctor(el);
+    } finally {
+      state.modelSwitchPending = false;
+      setButtonsDisabled('[data-model]', false);
+    }
   });
 }
 
 async function init() {
   const transport = createKeyTransport();
-  bindInput(state, el, transport);
+  let renderer = null;
+  const { controller: inputController } = bindInput(state, el, transport, {
+    getBounds: () => {
+      const disp = renderer?.getSchema?.()?.display;
+      return {
+        width: Number(disp?.touch_width) || 640,
+        height: Number(disp?.touch_height) || 480,
+      };
+    },
+  });
   bindStripControls();
   bindCameraControls();
   setupStreamRecovery(state, el);
 
-  const renderer = new BodyRenderer({
+  renderer = new BodyRenderer({
     topStage: el.topStage,
     rearStage: el.lcdFrame,
     lcdViewport: el.lcdViewport,
     transport,
+    attachWindowGuards: false,
     actions: {
       onDial: (target, delta) => apiPost('/api/dial', { target, delta }),
-      onModeDial: (pos) => {
+      onModeDial: async (pos) => {
+        const res = await apiPost('/api/mode', { mode: pos.id, value: pos.value });
+        if (!res.ok) {
+          showToast(el.toastRegion, `模式拨盘切换失败: ${res.error || '未知错误'}`);
+          pollState(state, el);
+          return;
+        }
         showToast(el.toastRegion, `模式拨盘: ${pos.label}`);
-        apiPost('/api/mode', { mode: pos.id, value: pos.value });
+        if (state.camOpen) pollCamera(state, el, true);
       },
-      onMultiSwitch: (pos) => {
+      onMultiSwitch: async (pos) => {
+        const res = await apiPost('/api/mode', { shoot_mode: pos.id, value: pos.value });
+        if (!res.ok) {
+          showToast(el.toastRegion, `切换失败: ${res.error || '未知错误'}`);
+          pollState(state, el);
+          return;
+        }
         showToast(el.toastRegion, `切换: ${pos.label}`);
-        apiPost('/api/mode', { shoot_mode: pos.id, value: pos.value });
       },
       onPower: (action) => handlePowerAction(state, el, action),
     },
   });
+  inputController.register({ reset: () => renderer.resetControls() });
 
-  state.onModelDetected = () => {
-    applyTargetSchema(renderer);
-    pollTargets(state, el);
+  state.onSyncBodyState = (bodyState) => renderer.syncState(bodyState);
+  state.onShutterCapture = (summary) => {
+    triggerLcdFlashFx(Boolean(summary?.last_flash_fired || summary?.flash_ready === false));
+    if (state.camOpen) pollCamera(state, el, true);
+  };
+
+  state.onModelDetected = async (detectedModel) => {
+    if (!detectedModel || state.modelSwitchPending || state.modelDetecting === detectedModel) return;
+    state.modelDetecting = detectedModel;
+    try {
+      const ok = await applyTargetSchema(renderer);
+      if (ok) {
+        await pollTargets(state, el);
+        state.lastTargetsPollAt = Date.now();
+      }
+    } finally {
+      if (state.modelDetecting === detectedModel) state.modelDetecting = null;
+    }
   };
 
   bindModelRow(renderer);
@@ -462,14 +743,35 @@ async function init() {
     pollTargets(state, el),
     applyTargetSchema(renderer),
   ]);
+  state.lastTargetsPollAt = Date.now();
   await pollState(state, el);
 
-  setInterval(() => pollState(state, el), 800);
+  const TARGETS_POLL_MS = 30000;
   setInterval(() => {
-    pollLogs(state, el);
-    pollCamera(state, el);
+    if (document.hidden || state.stateInFlight) return;
+    pollState(state, el);
+  }, 800);
+  setInterval(() => {
+    if (document.hidden) return;
+    if (!state.logsInFlight) pollLogs(state, el);
+    if (!state.camInFlight) pollCamera(state, el);
   }, 1500);
-  setInterval(() => pollTargets(state, el), 5000);
+  setInterval(() => {
+    if (document.hidden || state.targetsInFlight) return;
+    state.lastTargetsPollAt = Date.now();
+    pollTargets(state, el);
+  }, TARGETS_POLL_MS);
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return;
+    pollState(state, el);
+    if (state.logsOpen) pollLogs(state, el, true);
+    if (state.camOpen) pollCamera(state, el, true);
+    if (Date.now() - state.lastTargetsPollAt >= TARGETS_POLL_MS) {
+      state.lastTargetsPollAt = Date.now();
+      pollTargets(state, el);
+    }
+  });
 }
 
 init();

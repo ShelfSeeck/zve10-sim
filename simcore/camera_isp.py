@@ -26,7 +26,20 @@ except ImportError:
 _RADIAL_CACHE: dict[tuple[int, int, float, float], Any] = {}
 _GRAIN_CACHE: dict[tuple[int, int], Any] = {}
 _PP_CURVE_CACHE: dict[str, Any] = {}
-_DSC_PATTERN = re.compile(r"^DSC(\d{5})\.JPG$", re.IGNORECASE)
+_DCF_DIR_PATTERN = re.compile(r"^([1-9]\d{2})MSDCF$", re.IGNORECASE)
+_DCF_FILE_PATTERN = re.compile(r"^DSC0(\d{4})\.JPG$", re.IGNORECASE)
+_LIGHT_SOURCE_MAP: dict[str, int] = {
+    "auto": 0,
+    "daylight": 1,
+    "fluorescent": 2,
+    "tungsten": 3,
+    "flash": 4,
+    "cloudy": 10,
+    "shade": 11,
+    "custom": 255,
+    "ctemp": 255,
+    "underwater": 255,
+}
 
 # ---------------------------------------------------------------------------
 # .cube 3D/1D LUT parsing
@@ -386,6 +399,9 @@ def apply_creative_style_np(arr: Any, style: str) -> Any:
     if style == "sunset":
         out = _adjust_sat(arr * _np.array([1.18, 0.99, 0.80], dtype=_np.float32), 1.18)
         return _np.clip(out, 0.0, 1.0)
+    if style == "autumn":
+        out = _adjust_sat(arr * _np.array([1.14, 1.01, 0.84], dtype=_np.float32), 1.22)
+        return _np.clip(out, 0.0, 1.0)
     if style == "night":
         out = (_np.power(_np.clip(arr, 0.0, 1.0), 1.10) - 0.5) * 1.12 + 0.48
         return _np.clip(out * _np.array([0.92, 0.97, 1.10], dtype=_np.float32), 0.0, 1.0)
@@ -510,7 +526,7 @@ def _effective_wb_gains(wb_mode: str, wb_kelvin: int, wb_ab: int, wb_gm: int) ->
         if wb_ab == 0 and wb_gm == 0:
             return None
         return wb_gains_from_params(5500, wb_ab, wb_gm)
-    eff_k = wb_kelvin if wb_mode == "custom" else WB_MODE_KELVIN.get(wb_mode, wb_kelvin)
+    eff_k = wb_kelvin if wb_mode in ("custom", "ctemp") else WB_MODE_KELVIN.get(wb_mode, wb_kelvin)
     return wb_gains_from_params(eff_k, wb_ab, wb_gm)
 
 
@@ -726,14 +742,82 @@ def run_isp_pipeline(
 # ---------------------------------------------------------------------------
 
 
+def list_dcf_photos(dcim_root: Path) -> list[tuple[int, int, str, str, Path]]:
+    """List valid Sony DCF 2.0 JPEGs under a DCIM root sorted by (folder_num, file_num)."""
+    photos: list[tuple[int, int, str, str, Path]] = []
+    if not dcim_root.is_dir():
+        return photos
+    for sub in dcim_root.iterdir():
+        if not sub.is_dir() or sub.name.startswith("."):
+            continue
+        dm = _DCF_DIR_PATTERN.match(sub.name)
+        if not dm:
+            continue
+        folder_num = int(dm.group(1))
+        for child in sub.iterdir():
+            if child.name.startswith(".") or not child.is_file():
+                continue
+            fm = _DCF_FILE_PATTERN.match(child.name)
+            if not fm:
+                continue
+            file_num = int(fm.group(1))
+            if 1 <= file_num <= 9999:
+                photos.append((folder_num, file_num, sub.name.upper(), child.name.upper(), child))
+    photos.sort(key=lambda item: (item[0], item[1], item[3]))
+    return photos
+
+
+def next_dsc_location(dcim_root: Path) -> tuple[str, str]:
+    """Return next Sony DCF 2.0 (folder_name, filename), rolling over 100MSDCF..999MSDCF."""
+    max_folder = 0
+    max_file = 0
+    for folder_num, file_num, _folder, _fname, _path in list_dcf_photos(dcim_root):
+        if (folder_num, file_num) > (max_folder, max_file):
+            max_folder, max_file = folder_num, file_num
+    if max_folder == 0:
+        return ("100MSDCF", "DSC00001.JPG")
+    if max_file < 9999:
+        return (f"{max_folder:03d}MSDCF", f"DSC0{max_file + 1:04d}.JPG")
+    if max_folder >= 999:
+        raise RuntimeError("DCF directory limit reached (999MSDCF/DSC09999.JPG)")
+    return (f"{max_folder + 1:03d}MSDCF", "DSC00001.JPG")
+
+
 def next_dsc_filename(dcim_dir: Path) -> str:
-    max_n = 0
+    """Return next DCF filename (or '<folder>/<filename>' when rolling over / given DCIM root)."""
+    dm = _DCF_DIR_PATTERN.match(dcim_dir.name)
+    if dm:
+        folder, fname = next_dsc_location(dcim_dir.parent)
+        return fname if folder == dcim_dir.name.upper() else f"{folder}/{fname}"
     if dcim_dir.is_dir():
-        for child in dcim_dir.iterdir():
-            m = _DSC_PATTERN.match(child.name)
-            if m:
-                max_n = max(max_n, int(m.group(1)))
-    return f"DSC{max_n + 1:05d}.JPG"
+        has_dcf_subdirs = any(
+            child.is_dir() and not child.name.startswith(".") and _DCF_DIR_PATTERN.match(child.name)
+            for child in dcim_dir.iterdir()
+        )
+        if not has_dcf_subdirs:
+            max_n = 0
+            for child in dcim_dir.iterdir():
+                if child.name.startswith("."):
+                    continue
+                fm = _DCF_FILE_PATTERN.match(child.name)
+                if fm:
+                    n = int(fm.group(1))
+                    if 1 <= n <= 9999:
+                        max_n = max(max_n, n)
+            if max_n > 0:
+                if max_n < 9999:
+                    return f"DSC0{max_n + 1:04d}.JPG"
+                return "101MSDCF/DSC00001.JPG"
+    folder, fname = next_dsc_location(dcim_dir)
+    return f"{folder}/{fname}"
+
+
+def _exif_level_code(val: int) -> int:
+    if val < 0:
+        return 1
+    if val > 0:
+        return 2
+    return 0
 
 
 def build_exif_bytes(
@@ -752,43 +836,102 @@ def build_exif_bytes(
     flash_fired: bool,
     lens_name: str,
     dt_str: str,
+    width: int = 0,
+    height: int = 0,
+    lens_spec: tuple[float, float, float, float] | None = None,
+    open_ap_f: float | None = None,
+    crop_factor: float = 1.5,
+    contrast: int = 0,
+    saturation: int = 0,
+    sharpness: int = 0,
 ) -> tuple[bytes, dict[str, Any]]:
     exif = Image.Exif()
     exif[0x010F] = "SONY"  # Make
     exif[0x0110] = model_code  # Model
+    exif[0x0112] = 1  # Orientation (Horizontal / normal)
     exif[0x0131] = "VirtualCameraStack 1.0"  # Software
     exif[0x0132] = dt_str  # DateTime
+
+    iso_i = max(0, int(iso))
+    iso_u16 = min(65535, iso_i)
+    eff_open_f = open_ap_f if open_ap_f is not None else (
+        lens_spec[2] if lens_spec is not None else (aperture_x10 / 10.0)
+    )
+    max_ap_apex = round(2.0 * math.log2(max(1.0, float(eff_open_f))), 2)
+    focal_35 = int(round(focal_mm * float(crop_factor)))
+    light_source = _LIGHT_SOURCE_MAP.get(wb_mode, 0)
+    exp_mode_tag = 1 if exp_mode == "M" else 0
+    contrast_tag = _exif_level_code(int(contrast))
+    saturation_tag = _exif_level_code(int(saturation))
+    sharpness_tag = _exif_level_code(int(sharpness))
 
     sub = exif.get_ifd(0x8769)  # ExifIFD
     sub[0x829A] = TiffImagePlugin.IFDRational(shutter_num, shutter_den)
     sub[0x829D] = TiffImagePlugin.IFDRational(aperture_x10, 10)
     sub[0x8822] = {"AUTO": 0, "M": 1, "P": 2, "A": 3, "S": 4}.get(exp_mode, 2)
-    sub[0x8827] = int(iso)
+    sub[0x8827] = iso_u16
+    sub[0x8830] = 2  # SensitivityType = RecommendedExposureIndex
+    sub[0x8832] = iso_i  # RecommendedExposureIndex (32-bit safe)
+    sub[0x9000] = b"0232"  # ExifVersion 2.32
     sub[0x9003] = dt_str
     sub[0x9004] = dt_str
     sub[0x9204] = TiffImagePlugin.IFDRational(int(round(ev_comp * 10)), 10)
+    sub[0x9205] = TiffImagePlugin.IFDRational(int(round(max_ap_apex * 100)), 100)
     sub[0x9207] = {"multi": 5, "center": 2, "spot": 3}.get(metering, 5)
+    sub[0x9208] = light_source
     if flash_fired:
         flash_tag = 0x0019 if flash_mode == "auto" else 0x0009
     else:
         flash_tag = 0x0018 if flash_mode == "auto" else 0x0010
     sub[0x9209] = flash_tag
     sub[0x920A] = TiffImagePlugin.IFDRational(int(round(focal_mm * 10)), 10)
+    sub[0xA001] = 1  # ColorSpace = sRGB
+    if width > 0:
+        sub[0xA002] = int(width)
+    if height > 0:
+        sub[0xA003] = int(height)
+    sub[0xA402] = exp_mode_tag
     wb_tag = 0 if wb_mode == "auto" else 1
     sub[0xA403] = wb_tag
+    sub[0xA405] = focal_35
+    sub[0xA408] = contrast_tag
+    sub[0xA409] = saturation_tag
+    sub[0xA40A] = sharpness_tag
+    if lens_spec is not None and len(lens_spec) == 4:
+        sub[0xA432] = tuple(
+            TiffImagePlugin.IFDRational(int(round(float(v) * 10)), 10) for v in lens_spec
+        )
     sub[0xA434] = lens_name
 
-    meta = {
+    meta: dict[str, Any] = {
         "Make": "SONY",
         "Model": model_code,
+        "Orientation": 1,
+        "ExifVersion": "0232",
+        "ColorSpace": 1,
         "ExposureTime": f"{shutter_num}/{shutter_den}",
         "FNumber": round(aperture_x10 / 10.0, 1),
-        "ISOSpeedRatings": int(iso),
+        "MaxApertureValue": max_ap_apex,
+        "ISOSpeedRatings": iso_u16,
+        "SensitivityType": 2,
+        "RecommendedExposureIndex": iso_i,
         "FocalLength": round(focal_mm, 1),
+        "FocalLengthIn35mmFilm": focal_35,
         "ExposureBiasValue": round(ev_comp, 2),
+        "ExposureMode": exp_mode_tag,
+        "LightSource": light_source,
         "WhiteBalance": wb_tag,
         "Flash": flash_tag,
+        "Contrast": contrast_tag,
+        "Saturation": saturation_tag,
+        "Sharpness": sharpness_tag,
         "DateTimeOriginal": dt_str,
         "LensModel": lens_name,
     }
+    if width > 0:
+        meta["PixelXDimension"] = int(width)
+    if height > 0:
+        meta["PixelYDimension"] = int(height)
+    if lens_spec is not None and len(lens_spec) == 4:
+        meta["LensSpecification"] = [round(float(v), 1) for v in lens_spec]
     return exif.tobytes(), meta

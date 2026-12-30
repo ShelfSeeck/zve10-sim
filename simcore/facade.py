@@ -1,15 +1,18 @@
 """Multi-camera Facade coordinating TargetRegistry, ResourceManager, QEMU, QMP, Storage, Capture, SerialBus, DeviceRpc, and InputBridge."""
 from __future__ import annotations
 
-from collections import deque
+from collections import OrderedDict, deque
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+import shutil
 import threading
 import time
 from typing import Any, Callable
 
 from scripts import liveview_compose as lvc
 
+from .camera_isp import list_dcf_photos
+from .camera_presets import EXP_MODE_TO_WIRE
 from .camera_stack import FLASH_PULSE_SECONDS, SHUTTER_BLACKOUT_SECONDS, VirtualCameraStack
 from .capture import FramePipeline
 from .config import (
@@ -83,11 +86,18 @@ class SimFacade:
         self.fault_reason = ""
         self.preflight_result: PreflightResult = self.adapter.preflight(self._resource_overrides)
         self.preflight_ok: bool = self.preflight_result.ok
-        self.log_status: dict[str, int] = {k: 0 for k in ("menu", "fn", "qn", "caut", "ufb", "init", "wb", "pb")}
+        self._preflight_cache: dict[tuple[str, tuple[tuple[str, str], ...]], tuple[float, PreflightResult]] = {}
+        self._preflight_cache_ttl: float = 15.0
+        self.log_status: dict[str, int] = {
+            k: 0 for k in ("menu", "fn", "qn", "caut", "ufb", "init", "initdone", "wb", "pb")
+        }
 
         self._lock = threading.RLock()
         self._lifecycle_lock = threading.RLock()
         self._log_lock = threading.Lock()
+        self._pb_lock = threading.RLock()
+        self._pb_state: dict[str, Any] = {"active": False, "index": 0, "total": 0, "path": ""}
+        self._pb_lru: OrderedDict[tuple[str, int, int], bytes] = OrderedDict()
         self._capture_ev = threading.Event()
         self._stop_all = False
         self._gen = 0
@@ -97,6 +107,8 @@ class SimFacade:
 
         self.plugin_log_lines: deque[str] = deque(maxlen=300)
         self._last_log_fetch = 0.0
+        self._log_fetch_inflight = False
+        self._log_fetch_buf: list[str] | None = None
         self.harness_log: deque[str] = deque(maxlen=300)
 
         self._qmp = QmpClient(self.adapter.qmp_sock)
@@ -129,6 +141,7 @@ class SimFacade:
             is_faulted=lambda: self.faulted,
         )
         self._register_serial_handlers()
+        self._camera.sync_sd_stats(self._storage.nand_dir)
 
         if cmos_image:
             self.set_cmos_image(path=cmos_image)
@@ -183,6 +196,7 @@ class SimFacade:
             if isinstance(adapter.manifest.boot.get("kmods"), list)
             else None,
             patch_imdb_enabled=bool(adapter.manifest.boot.get("patch_imdb", True)),
+            model_code=adapter.manifest.model_code,
         )
 
     @property
@@ -243,6 +257,9 @@ class SimFacade:
         self._serial.register_prefix("SIM_PLUGIN_LOG: ", self._on_plugin_log)
         self._serial.register_prefix("SIM_CAM_STATE ", self._on_cam_state)
         self._serial.register_prefix("SIM_CAM_EVENT ", self._on_cam_event)
+        self._serial.register_prefix("SIM_PB_EVENT ", self._on_pb_event)
+        self._serial.register_prefix("SIM_SD_EVENT ", self._on_sd_event)
+        self._serial.register_prefix("SIM_REC_SET ", self._on_rec_set)
         self._serial.set_fallback(self._on_serial_fallback)
 
     def _on_firmware_fault(self, gen: int, reason: str) -> None:
@@ -308,23 +325,51 @@ class SimFacade:
             self.ready = True
             self.booting = False
         self.harness_log.append(line)
+        if (
+            self.powered
+            and not self.faulted
+            and self._serial.is_connected()
+            and self.target.generation == "gen1_astra"
+            and self._input.still_movie_sq != "still"
+        ):
+            self._serial.send_cmd(f"SHOOTMODE {self._input.still_movie_sq}")
         self._capture_ev.set()
         return False
 
     def _on_log_status(self, line: str, gen: int) -> bool:
         del gen
+        prev_pb = 0
+        new_pb = 0
         with self._lock:
+            prev_pb = self.log_status.get("pb", 0)
             for kv in line.split()[1:]:
                 if "=" in kv:
                     k, v = kv.split("=", 1)
                     if k in self.log_status:
-                        self.log_status[k] = int(v)
+                        try:
+                            self.log_status[k] = int(v)
+                        except ValueError:
+                            continue
+            new_pb = self.log_status.get("pb", 0)
+        with self._pb_lock:
+            pb_active = bool(self._pb_state["active"])
+        if prev_pb == 1 and new_pb == 0 and pb_active:
+            self._clear_playback_bg()
+        elif prev_pb == 0 and new_pb == 1 and not pb_active:
+            self._fallback_open_latest_pb_photo()
         return False
 
     def _on_plugin_log(self, line: str, gen: int) -> bool:
-        del gen
+        msg = line[16:]
         with self._log_lock:
-            self.plugin_log_lines.append(line[16:])
+            if gen != self._gen:
+                return False
+            if self._log_fetch_buf is not None:
+                self._log_fetch_buf.append(msg)
+                if len(self._log_fetch_buf) > 300:
+                    del self._log_fetch_buf[:-300]
+            else:
+                self.plugin_log_lines.append(msg)
         return False
 
     @staticmethod
@@ -337,11 +382,249 @@ class SimFacade:
                     out[k] = v
         return out
 
+    def _validate_sd_rel_path(self, raw_rel: str) -> tuple[str, Path] | None:
+        clean = str(raw_rel or "").replace("\\", "/").strip()
+        if not clean or clean == "-":
+            return None
+        clean = clean.lstrip("/")
+        if clean.startswith("mnt/sd/"):
+            clean = clean[len("mnt/sd/"):]
+        if clean.startswith("./"):
+            clean = clean[2:]
+        if not clean or any(ch in clean for ch in ("\r", "\n", "\x00")):
+            return None
+        if ".." in PurePosixPath(clean).parts:
+            return None
+        sd_root = (self._storage.nand_dir / "sd").resolve()
+        full = (sd_root / clean).resolve()
+        if full == sd_root or sd_root not in full.parents:
+            return None
+        return clean, full
+
+    def _invalidate_pb_lru(self, rel: str) -> None:
+        with self._pb_lock:
+            stale = [k for k in self._pb_lru if k[0] == rel]
+            for k in stale:
+                self._pb_lru.pop(k, None)
+
+    def _clear_playback_bg(self) -> None:
+        with self._pb_lock:
+            was_active = bool(self._pb_state["active"])
+            self._pb_state = {"active": False, "index": 0, "total": 0, "path": ""}
+        if was_active or self._pipeline.has_playback_bg():
+            self._pipeline.set_playback_bg(None, "", self.scene)
+
+    def _blank_playback_rgb24(self) -> bytes:
+        disp = self.adapter.display
+        return b"\x00" * (disp.width * disp.height * 3)
+
+    def _decode_and_cache_pb_photo(self, rel: str, full: Path) -> bytes | None:
+        try:
+            st = full.stat()
+        except OSError:
+            return None
+        cache_key = (rel, st.st_mtime_ns, st.st_size)
+        with self._pb_lock:
+            cached = self._pb_lru.get(cache_key)
+            if cached is not None:
+                self._pb_lru.move_to_end(cache_key)
+                return cached
+        disp = self.adapter.display
+        try:
+            rgb24 = lvc.decode_photo_letterbox_rgb24(full, width=disp.width, height=disp.height)
+        except Exception as exc:
+            self.harness_log.append(f"[sim] playback decode warn ({rel}): {exc}")
+            return None
+        with self._pb_lock:
+            self._pb_lru[cache_key] = rgb24
+            while len(self._pb_lru) > 8:
+                self._pb_lru.popitem(last=False)
+        return rgb24
+
+    def _fetch_and_apply_pb_photo(self, rel: str, full: Path, expected_path: str) -> None:
+        if not (self.powered and self.ready and not self.faulted and self._serial.is_connected()):
+            return
+        try:
+            data = self._rpc.get_file("/mnt/sd/" + rel, timeout=10.0)
+            self._storage.sync_file_to_nand("/mnt/sd/" + rel, data)
+        except Exception as exc:
+            self.harness_log.append(f"[sim] playback fetch warn ({rel}): {exc}")
+            return
+        rgb24 = self._decode_and_cache_pb_photo(rel, full)
+        if rgb24 is None:
+            return
+        with self._pb_lock:
+            still_match = bool(self._pb_state["active"]) and self._pb_state["path"] == expected_path
+        if still_match:
+            self._pipeline.set_playback_bg(rgb24, rel, self.scene)
+
+    def _fallback_open_latest_pb_photo(self) -> None:
+        photos = list_dcf_photos(self._storage.nand_dir / "sd" / "DCIM")
+        if not photos:
+            with self._pb_lock:
+                self._pb_state = {"active": True, "index": 0, "total": 0, "path": ""}
+            self._pipeline.set_playback_bg(self._blank_playback_rgb24(), "empty", self.scene)
+            return
+        _fn, _num, folder, fname, full = photos[-1]
+        rel = f"DCIM/{folder}/{fname}"
+        with self._pb_lock:
+            self._pb_state = {"active": True, "index": len(photos) - 1, "total": len(photos), "path": rel}
+        rgb24 = self._decode_and_cache_pb_photo(rel, full)
+        self._pipeline.set_playback_bg(rgb24 if rgb24 is not None else self._blank_playback_rgb24(), rel, self.scene)
+
+    def _on_pb_event(self, line: str, gen: int) -> bool:
+        del gen
+        parts = line.split()
+        if len(parts) < 2:
+            return False
+        head = parts[1].strip().lower()
+        if "=" in head:
+            kv = self._parse_kv_tokens(parts[1:])
+            active = kv.get("active", "0").strip().lower() not in ("0", "false")
+        elif head == "close":
+            active = False
+            kv = self._parse_kv_tokens(parts[2:])
+        elif head in ("open", "show"):
+            active = True
+            kv = self._parse_kv_tokens(parts[2:])
+        else:
+            return False
+
+        if not active:
+            self._clear_playback_bg()
+            return False
+
+        try:
+            idx = max(0, int(kv.get("idx", kv.get("index", "0"))))
+        except ValueError:
+            idx = 0
+        try:
+            total = max(0, int(kv.get("total", "0")))
+        except ValueError:
+            total = 0
+        raw_path = kv.get("path", "-")
+        validated = self._validate_sd_rel_path(raw_path)
+
+        if validated is None or total == 0:
+            with self._pb_lock:
+                self._pb_state = {"active": True, "index": idx, "total": total, "path": ""}
+            self._pipeline.set_playback_bg(self._blank_playback_rgb24(), "empty", self.scene)
+            return False
+
+        rel, full = validated
+        with self._pb_lock:
+            self._pb_state = {"active": True, "index": idx, "total": total, "path": rel}
+        if full.is_file():
+            rgb24 = self._decode_and_cache_pb_photo(rel, full)
+            self._pipeline.set_playback_bg(
+                rgb24 if rgb24 is not None else self._blank_playback_rgb24(),
+                rel,
+                self.scene,
+            )
+        else:
+            self._pipeline.set_playback_bg(self._blank_playback_rgb24(), rel, self.scene)
+            threading.Thread(
+                target=self._fetch_and_apply_pb_photo,
+                args=(rel, full, rel),
+                daemon=True,
+            ).start()
+        return False
+
+    def _clear_sd_dcim(self) -> None:
+        sd_root = (self._storage.nand_dir / "sd").resolve()
+        dcim_root = (sd_root / "DCIM").resolve()
+        if sd_root not in dcim_root.parents:
+            return
+        if dcim_root.exists():
+            def _make_writable_and_retry(func: Callable[..., Any], path_str: str, _exc: Any) -> None:
+                p = Path(path_str)
+                try:
+                    p.parent.chmod(0o755)
+                except OSError:
+                    pass
+                try:
+                    p.chmod(0o755 if p.is_dir() else 0o644)
+                except OSError:
+                    pass
+                func(path_str)
+
+            for child in list(dcim_root.iterdir()):
+                try:
+                    if child.is_dir() and not child.is_symlink():
+                        shutil.rmtree(child, onerror=_make_writable_and_retry)
+                    else:
+                        try:
+                            child.chmod(0o644)
+                        except OSError:
+                            pass
+                        child.unlink(missing_ok=True)
+                except OSError:
+                    pass
+        else:
+            dcim_root.mkdir(parents=True, exist_ok=True)
+        with self._pb_lock:
+            self._pb_lru.clear()
+        self._clear_playback_bg()
+        self._camera.sync_sd_stats(self._storage.nand_dir)
+        self.harness_log.append("[sim] SD formatted: cleared DCIM/")
+
+    def _on_sd_event(self, line: str, gen: int) -> bool:
+        del gen
+        parts = line.split(maxsplit=2)
+        if len(parts) < 2:
+            return False
+        op = parts[1].strip().lower()
+        if op == "format":
+            self._clear_sd_dcim()
+            return False
+        if len(parts) < 3:
+            return False
+        validated = self._validate_sd_rel_path(parts[2])
+        if validated is None:
+            return False
+        rel, full = validated
+        if op == "remove":
+            try:
+                if full.is_file() or full.is_symlink():
+                    try:
+                        full.chmod(0o644)
+                    except OSError:
+                        pass
+                    full.unlink()
+            except OSError:
+                pass
+            self._invalidate_pb_lru(rel)
+            self._camera.sync_sd_stats(self._storage.nand_dir)
+        elif op == "add":
+            self._invalidate_pb_lru(rel)
+            self._camera.sync_sd_stats(self._storage.nand_dir)
+        return False
+
+    def _on_rec_set(self, line: str, gen: int) -> bool:
+        del gen
+        parts = line.split()
+        if len(parts) < 2:
+            return False
+        try:
+            self._input.rec = 1 if int(parts[1]) != 0 else 0
+        except ValueError:
+            pass
+        return False
+
+    def _sync_input_exp_mode(self) -> None:
+        self._input.exp_mode = EXP_MODE_TO_WIRE.get(self._camera.exp_mode, 1)
+        if not self.target.capabilities.mode_dial:
+            self._input.mode_dial = self._camera.exp_mode
+
     def _on_cam_state(self, line: str, gen: int) -> bool:
         del gen
         kv = self._parse_kv_tokens(line.split()[1:])
         try:
-            if self._camera.apply_guest_cam_state(kv):
+            # Mirror guest state without echoing a redundant CAM_SET back.
+            changed = self._camera.apply_guest_cam_state(kv)
+            if "exp_mode" in kv:
+                self._sync_input_exp_mode()
+            if changed:
                 self._pipeline.recompose(self.scene)
         except ValueError:
             pass
@@ -377,6 +660,10 @@ class SimFacade:
             if kv.get("fired", "1") != "0":
                 self._camera.trigger_flash("fire")
                 self._schedule_transient_recompose()
+        elif event == "cleaning":
+            raw_state = kv.get("state") or (parts[2].strip().lower() if len(parts) >= 3 and "=" not in parts[2] else "running")
+            self._camera.set_cleaning_state(raw_state)
+            self.harness_log.append(f"[sim] sensor cleaning: {raw_state}")
         elif event == "capture":
             # Run asynchronously so we never block the serial reader thread during DeviceRpc.put_file
             threading.Thread(target=self._handle_guest_capture_event, args=(kv,), daemon=True).start()
@@ -397,9 +684,21 @@ class SimFacade:
                 pass
         force_flash: bool | None = None
         if "flash_fired" in kv:
-            force_flash = kv["flash_fired"] != "0"
+            raw_ff = kv["flash_fired"].strip()
+            if raw_ff == "-1":
+                force_flash = None
+            else:
+                force_flash = raw_ff != "0"
         try:
-            res = self.capture_still(force_flash=force_flash)
+            res = self.capture_still(force_flash=force_flash, from_guest=True)
+            if (
+                force_flash is None
+                and res.get("flash_fired")
+                and self.powered
+                and not self.faulted
+                and self._serial.is_connected()
+            ):
+                self._serial.send_cmd("CAM_FLASH fire")
             self.harness_log.append(
                 f"[sim] guest shutter capture -> {res.get('file')} (flash={res.get('flash_fired')})"
             )
@@ -434,6 +733,8 @@ class SimFacade:
             cmd = self._camera.build_cam_set_cmd()
             if cmd:
                 self._serial.send_cmd(cmd)
+            if self.target.generation == "gen1_astra":
+                self._serial.send_cmd(f"SET_TEMP {self._input.temp_box_raw} {self._input.temp_batt_f}")
 
     def _on_serial_connect(self, sock_path: Path) -> None:
         self.harness_log.append(f"[sim] serial connected: {sock_path}")
@@ -458,11 +759,38 @@ class SimFacade:
     def is_stopping(self) -> bool:
         return self._stop_all
 
+    def _invalidate_preflight_cache(self, target_id: str | None = None) -> None:
+        with self._lock:
+            if target_id is None:
+                self._preflight_cache.clear()
+            else:
+                stale = [k for k in self._preflight_cache if k[0] == target_id]
+                for k in stale:
+                    self._preflight_cache.pop(k, None)
+
+    def _get_cached_preflight(
+        self, manifest: Any, overrides: dict[str, str] | None = None
+    ) -> PreflightResult:
+        ov_key = tuple(sorted((overrides or {}).items()))
+        cache_key = (manifest.id, ov_key)
+        now = time.monotonic()
+        with self._lock:
+            entry = self._preflight_cache.get(cache_key)
+            if entry is not None and (now - entry[0]) < self._preflight_cache_ttl:
+                return entry[1]
+        pf = self._resource_manager.preflight(manifest, overrides=overrides)
+        with self._lock:
+            self._preflight_cache[cache_key] = (now, pf)
+        return pf
+
     def _refresh_preflight(self) -> PreflightResult:
         pf = self.adapter.preflight(self._resource_overrides)
+        ov_key = tuple(sorted(self._resource_overrides.items()))
+        now = time.monotonic()
         with self._lock:
             self.preflight_result = pf
             self.preflight_ok = pf.ok
+            self._preflight_cache[(self.model_id, ov_key)] = (now, pf)
         return pf
 
     def start(self) -> None:
@@ -500,6 +828,11 @@ class SimFacade:
         if clear_logs:
             with self._log_lock:
                 self.plugin_log_lines.clear()
+                self._log_fetch_buf = None
+                self._log_fetch_inflight = False
+                self._last_log_fetch = 0.0
+        self._clear_playback_bg()
+        self._camera.sync_sd_stats(self._storage.nand_dir)
         self._pipeline.reset_capture_state()
 
     def _stop_qemu(self, sync_persist: bool = True) -> None:
@@ -583,6 +916,7 @@ class SimFacade:
                 return
             try:
                 artifacts = self.adapter.prepare_boot(opts, self._storage, pf, force_reset_nand=force_reset_nand)
+                self._camera.sync_sd_stats(self._storage.nand_dir)
             except FileNotFoundError as exc:
                 self._refresh_preflight()
                 with self._lock:
@@ -650,6 +984,7 @@ class SimFacade:
                 self.powered = True
                 self._boot_retries = 0
             self._reset_runtime_state(clear_logs=True)
+            self._invalidate_preflight_cache()
             self.harness_log.append(
                 f"[sim] staging model={self.model_id} profile={opts.profile_id} "
                 f"plugins={opts.plugins or ['stock']} lang={opts.lang}"
@@ -672,7 +1007,7 @@ class SimFacade:
         out: list[dict[str, Any]] = []
         for m in self._registry.list_targets():
             overrides = self._resource_overrides if m.id == self.model_id else None
-            pf = self._resource_manager.preflight(m, overrides=overrides)
+            pf = self._get_cached_preflight(m, overrides=overrides)
             out.append(
                 {
                     "id": m.id,
@@ -720,6 +1055,7 @@ class SimFacade:
             with self._lock:
                 self._op_seq += 1
             self._stop_qemu(sync_persist=True)
+            self._invalidate_preflight_cache()
 
             new_target = self._registry.get(resolved_id)
             new_adapter = self._registry.create_adapter(resolved_id)
@@ -746,6 +1082,8 @@ class SimFacade:
             self._camera.set_target_context(
                 model_code=new_target.model_code,
             )
+            self._camera.sync_sd_stats(self._storage.nand_dir)
+            self._clear_playback_bg()
             self._pipeline.set_sources(
                 sources=new_adapter.create_frame_sources(self._qmp),
                 width=new_adapter.display.width,
@@ -786,8 +1124,10 @@ class SimFacade:
     def run_doctor(self, target_id: str | None = None) -> dict[str, Any]:
         if target_id and target_id.lower() != "all":
             manifests = [self._registry.get(target_id)]
+            self._invalidate_preflight_cache(manifests[0].id)
         else:
             manifests = self._registry.list_targets()
+            self._invalidate_preflight_cache()
         ov_by_target = {self.model_id: self._resource_overrides} if self._resource_overrides else {}
         summary = self._resource_manager.export_summary(manifests, overrides_by_target=ov_by_target)
         summary["active"] = self.model_id
@@ -836,6 +1176,7 @@ class SimFacade:
                 self.booting = False
                 self._input.reset_volatile()
                 self.log_status = {k: 0 for k in self.log_status}
+            self._clear_playback_bg()
             self._pipeline.reset_to_black(powered=False)
             self.harness_log.append("[sim] power OFF")
 
@@ -886,6 +1227,8 @@ class SimFacade:
                 if expected_op_seq is not None and expected_op_seq != self._op_seq:
                     return
             self._stop_qemu(sync_persist=False)
+            self._clear_playback_bg()
+            self._camera.reset()
             self.harness_log.append(f"[sim] factory RESET (lang={target_lang})")
             self.reload(
                 BootOptions(
@@ -897,6 +1240,7 @@ class SimFacade:
                 ),
                 expected_op_seq=expected_op_seq,
             )
+            self._camera.sync_sd_stats(self._storage.nand_dir)
 
     def factory_reset_async(self, lang: str | None = None) -> dict[str, Any]:
         target_lang = validate_lang(lang or self.opts.lang)
@@ -1011,6 +1355,17 @@ class SimFacade:
         return res
 
     def update_sim(self, body: dict[str, Any]) -> dict[str, Any]:
+        if "exp_mode" in body and self.powered and not self.faulted:
+            _state, changed = self._camera.update({"exp_mode": body["exp_mode"]})
+            self._sync_input_exp_mode()
+            merged = dict(body)
+            merged["exp_mode"] = self._input.exp_mode
+            if changed and self._serial.is_connected():
+                cmd = self._camera.build_cam_set_cmd(changed)
+                if cmd:
+                    self._serial.send_cmd(cmd)
+            self._pipeline.recompose(self.scene)
+            return self._input.update_sim(merged)
         return self._input.update_sim(body)
 
     def _schedule_transient_recompose(self) -> None:
@@ -1044,14 +1399,18 @@ class SimFacade:
 
     def update_camera(self, patch: dict[str, Any]) -> dict[str, Any]:
         state, changed = self._camera.update(patch)
+        if "exp_mode" in changed:
+            self._sync_input_exp_mode()
         if changed and self.powered and not self.faulted and self._serial.is_connected():
             cmd = self._camera.build_cam_set_cmd(changed)
             if cmd:
                 self._serial.send_cmd(cmd)
+            if "exp_mode" in changed:
+                self._serial.send_cmd(f"SET_EXP_MODE {self._input.exp_mode}")
         self._pipeline.recompose(self.scene)
         return {"ok": True, "camera": state}
 
-    def capture_still(self, force_flash: bool | None = None) -> dict[str, Any]:
+    def capture_still(self, force_flash: bool | None = None, from_guest: bool = False) -> dict[str, Any]:
         rgb24, w, h = self._pipeline.get_source_rgb24(self.scene)
         res = self._camera.capture_still(
             rgb24,
@@ -1067,11 +1426,37 @@ class SimFacade:
             try:
                 self._rpc.put_file(res["guest_path"], jpg_bytes, mode="0644")
                 guest_synced = True
+                self._serial.send_cmd("SD_RESCAN")
+                if not from_guest:
+                    self._serial.send_cmd(f"CAM_SHOT_SYNC flash_fired={1 if res['flash_fired'] else 0}")
             except Exception as exc:
                 self.harness_log.append(f"[sim] capture guest push skipped: {exc}")
         res["guest_synced"] = guest_synced
         self._schedule_transient_recompose()
         return res
+
+    def list_sd_photos(self) -> dict[str, Any]:
+        photos = []
+        for idx, (_fn, _num, folder, fname, path) in enumerate(list_dcf_photos(self._storage.nand_dir / "sd" / "DCIM")):
+            try:
+                st = path.stat()
+                size = st.st_size
+                mtime = int(st.st_mtime)
+            except OSError:
+                continue
+            rel = f"DCIM/{folder}/{fname}"
+            photos.append(
+                {
+                    "index": idx,
+                    "folder": folder,
+                    "file": fname,
+                    "path": rel,
+                    "guest_path": f"/mnt/sd/{rel}",
+                    "size": size,
+                    "mtime": mtime,
+                }
+            )
+        return {"ok": True, "count": len(photos), "photos": photos}
 
     def trigger_flash(self, action: str = "test") -> dict[str, Any]:
         res = self._camera.trigger_flash(action=action)
@@ -1130,27 +1515,46 @@ class SimFacade:
 
     def _status_poller(self) -> None:
         while not self._stop_all:
-            time.sleep(1.2)
+            time.sleep(2.5)
             if self.ready and self._serial.is_connected() and self.target.generation == "gen1_astra":
                 self._serial.send_cmd("LOG_STATUS")
 
-    def refresh_plugin_log(self) -> None:
+    def refresh_plugin_log(self, blocking: bool = False) -> None:
         if not self.ready or not self.opts.plugin_log or not self._serial.is_connected():
             return
         now = time.monotonic()
-        if now - self._last_log_fetch < 1.2:
-            return
-        self._last_log_fetch = now
         with self._log_lock:
-            self.plugin_log_lines.clear()
-        self._serial.send_cmd(
-            f"CAT_LOG {self.opts.plugin_log}",
-            wait_prefix="SIM_PLUGIN_LOG_EOF",
-            timeout=1.5,
-        )
+            if self._log_fetch_inflight or (now - self._last_log_fetch < 2.5):
+                return
+            self._last_log_fetch = now
+            self._log_fetch_inflight = True
+            self._log_fetch_buf = []
+            log_path = self.opts.plugin_log
+            expected_gen = self._gen
+
+        def _fetch() -> None:
+            try:
+                ack = self._serial.send_cmd(
+                    f"CAT_LOG {log_path}",
+                    wait_prefix="SIM_PLUGIN_LOG_EOF",
+                    timeout=0.5,
+                )
+                with self._log_lock:
+                    if ack is not None and self._gen == expected_gen and self._log_fetch_buf is not None:
+                        self.plugin_log_lines = deque(self._log_fetch_buf, maxlen=300)
+            finally:
+                with self._log_lock:
+                    if self._gen == expected_gen:
+                        self._log_fetch_buf = None
+                        self._log_fetch_inflight = False
+
+        if blocking:
+            _fetch()
+        else:
+            threading.Thread(target=_fetch, daemon=True).start()
 
     def get_logs(self) -> dict[str, Any]:
-        self.refresh_plugin_log()
+        self.refresh_plugin_log(blocking=False)
         with self._log_lock:
             plines = list(self.plugin_log_lines)
         return {
@@ -1168,11 +1572,16 @@ class SimFacade:
         return self._pipeline.wait_next_jpeg(last_seq, self.powered, self.scene, timeout=timeout)
 
     def take_screenshot(self, out_dir: Path | None = None) -> dict[str, Any]:
+        bg_rgb24, source_key, is_playback = self._pipeline.get_effective_backdrop(self.scene)
         return self._storage.save_screenshot(
             self._pipeline.get_raw_bytes(),
             self.scene,
             out_dir=out_dir,
             frame=self._pipeline.get_latest_frame(),
+            camera_stack=self._camera,
+            bg_rgb24=bg_rgb24,
+            source_key=source_key,
+            bypass_isp=is_playback,
         )
 
     def get_state(self) -> dict[str, Any]:
@@ -1229,5 +1638,6 @@ class SimFacade:
                 "input_to_frame_ms": metrics["input_to_frame_ms"],
                 "ram_mode": metrics["ram_mode"],
                 "log_status": dict(self.log_status),
+                "playback": dict(self._pb_state),
                 "camera_summary": self._camera.get_summary(),
             }

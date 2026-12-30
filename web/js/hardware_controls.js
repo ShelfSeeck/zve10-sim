@@ -85,6 +85,11 @@ export class KeyTransport {
     return true;
   }
 
+  whenPressed(code) {
+    const entry = this._held.get(code);
+    return entry?.pressDone || Promise.resolve();
+  }
+
   isHeld(code) {
     const entry = this._held.get(code);
     return Boolean(entry && entry.sources.size > 0);
@@ -139,6 +144,7 @@ export class MomentarySwitch {
     const onPtrEnd = (e) => this.releasePointer(e.pointerId);
     this._el.addEventListener('pointerup', onPtrEnd);
     this._el.addEventListener('pointercancel', onPtrEnd);
+    this._el.addEventListener('lostpointercapture', onPtrEnd);
 
     this._el.addEventListener('keydown', (e) => {
       if ((e.key === 'Enter' || e.key === ' ') && !e.repeat) {
@@ -266,6 +272,7 @@ export class RockerSwitch {
       };
       el.addEventListener('pointerup', onEnd);
       el.addEventListener('pointercancel', onEnd);
+      el.addEventListener('lostpointercapture', onEnd);
 
       el.addEventListener('keydown', (e) => {
         if ((e.key === 'Enter' || e.key === ' ') && !e.repeat) {
@@ -308,6 +315,209 @@ export class RockerSwitch {
   }
 }
 
+export class WheelAccumulator {
+  constructor({
+    thresholdPx = 24,
+    discreteThresholdPx = 40,
+    idleResetMs = 200,
+    nowFn = () => performance.now(),
+  } = {}) {
+    this._thresholdPx = thresholdPx;
+    this._discreteThresholdPx = discreteThresholdPx;
+    this._idleResetMs = idleResetMs;
+    this._now = nowFn;
+    this._accum = 0;
+    this._lastTs = 0;
+  }
+
+  consume(e) {
+    const dy = Number(e?.deltaY || 0);
+    const dx = Number(e?.deltaX || 0);
+    const delta = Math.abs(dy) >= Math.abs(dx) ? dy : dx;
+    if (!Number.isFinite(delta) || delta === 0) return 0;
+
+    const now = this._now();
+    if (this._lastTs && (now - this._lastTs) > this._idleResetMs) {
+      this._accum = 0;
+    }
+    this._lastTs = now;
+
+    if ((e?.deltaMode && e.deltaMode !== 0) || Math.abs(delta) >= this._discreteThresholdPx) {
+      this._accum = 0;
+      return delta > 0 ? 1 : -1;
+    }
+
+    if (this._accum !== 0 && Math.sign(delta) !== Math.sign(this._accum)) {
+      this._accum = 0;
+    }
+    this._accum += delta;
+
+    let steps = 0;
+    while (this._accum >= this._thresholdPx) {
+      this._accum -= this._thresholdPx;
+      steps += 1;
+    }
+    while (this._accum <= -this._thresholdPx) {
+      this._accum += this._thresholdPx;
+      steps -= 1;
+    }
+    return steps;
+  }
+
+  reset() {
+    this._accum = 0;
+    this._lastTs = 0;
+  }
+}
+
+export class ShutterSwitch {
+  constructor({
+    el = null,
+    s1Code = '0x15010020',
+    s2Code = '0x15010030',
+    transport,
+    id = 'hw:shutter',
+  }) {
+    this._el = el;
+    this._s1Code = s1Code;
+    this._s2Code = s2Code;
+    this._transport = transport;
+    this._id = id;
+    this._seq = 0;
+    this._ptrId = null;
+    this._ptrSource = null;
+    this._ptrAlt = false;
+    this._kbdSource = null;
+    this._kbdAlt = false;
+    this._seqChain = Promise.resolve();
+    if (el) this._bind();
+  }
+
+  _nextSource(kind) {
+    this._seq += 1;
+    return `${this._id}:${kind}:${this._seq}`;
+  }
+
+  _fireS2ThenReleaseS1(s1Source) {
+    const s2Source = this._nextSource('s2');
+    const run = this._seqChain.then(async () => {
+      await this._transport.whenPressed(this._s1Code);
+      this._transport.acquire(this._s2Code, s2Source, this._el);
+      await this._transport.release(this._s2Code, s2Source);
+      await this._transport.release(this._s1Code, s1Source);
+    });
+    this._seqChain = run.catch(() => {});
+    return run;
+  }
+
+  pressPointer(ptrId, eventLike = {}) {
+    if (this._ptrId !== null) return false;
+    this._ptrId = ptrId;
+    this._ptrAlt = Boolean(eventLike.altKey);
+    this._ptrSource = this._nextSource('ptr');
+    this._transport.acquire(this._s1Code, this._ptrSource, this._el);
+    return true;
+  }
+
+  releasePointer(ptrId, { inside = true, altKey = null } = {}) {
+    if (ptrId !== this._ptrId || !this._ptrSource) return false;
+    const s1Source = this._ptrSource;
+    const afOnly = Boolean(altKey ?? this._ptrAlt) || !inside;
+    this._ptrId = null;
+    this._ptrSource = null;
+    this._ptrAlt = false;
+    if (afOnly) {
+      return this._transport.release(this._s1Code, s1Source);
+    }
+    return this._fireS2ThenReleaseS1(s1Source);
+  }
+
+  pressKey(kind = 'kbd', eventLike = {}) {
+    if (this._kbdSource) return false;
+    this._kbdAlt = Boolean(eventLike.altKey);
+    this._kbdSource = this._nextSource(kind);
+    this._transport.acquire(this._s1Code, this._kbdSource, this._el);
+    return true;
+  }
+
+  releaseKey(eventLike = {}) {
+    if (!this._kbdSource) return false;
+    const s1Source = this._kbdSource;
+    const afOnly = Boolean(this._kbdAlt || eventLike.altKey);
+    this._kbdSource = null;
+    this._kbdAlt = false;
+    if (afOnly) {
+      return this._transport.release(this._s1Code, s1Source);
+    }
+    return this._fireS2ThenReleaseS1(s1Source);
+  }
+
+  _isInside(clientX, clientY) {
+    if (!this._el?.getBoundingClientRect) return true;
+    if (typeof clientX !== 'number' || typeof clientY !== 'number') return true;
+    const r = this._el.getBoundingClientRect();
+    if (!r || (!r.width && !r.height)) return true;
+    return clientX >= r.left && clientX <= r.right && clientY >= r.top && clientY <= r.bottom;
+  }
+
+  _bind() {
+    this._el.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
+      if (this._ptrId !== null) return;
+      e.preventDefault();
+      try { this._el.setPointerCapture(e.pointerId); } catch {}
+      this.pressPointer(e.pointerId, e);
+    });
+
+    this._el.addEventListener('pointerup', (e) => {
+      if (e.pointerId !== this._ptrId) return;
+      const inside = this._isInside(e.clientX, e.clientY);
+      this.releasePointer(e.pointerId, { inside, altKey: Boolean(this._ptrAlt || e.altKey) });
+    });
+
+    const onCancel = (e) => {
+      if (e.pointerId !== this._ptrId) return;
+      this.releasePointer(e.pointerId, { inside: false, altKey: true });
+    };
+    this._el.addEventListener('pointercancel', onCancel);
+    this._el.addEventListener('lostpointercapture', onCancel);
+
+    this._el.addEventListener('keydown', (e) => {
+      if ((e.key === 'Enter' || e.key === ' ') && !e.repeat) {
+        if (this._kbdSource) return;
+        e.preventDefault();
+        e.stopPropagation?.();
+        this.pressKey('btn', e);
+      }
+    });
+
+    this._el.addEventListener('keyup', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.stopPropagation?.();
+        this.releaseKey(e);
+      }
+    });
+  }
+
+  reset() {
+    const tasks = [];
+    if (this._ptrSource) {
+      const src = this._ptrSource;
+      this._ptrId = null;
+      this._ptrSource = null;
+      this._ptrAlt = false;
+      tasks.push(this._transport.release(this._s1Code, src));
+    }
+    if (this._kbdSource) {
+      const src = this._kbdSource;
+      this._kbdSource = null;
+      this._kbdAlt = false;
+      tasks.push(this._transport.release(this._s1Code, src));
+    }
+    return Promise.all(tasks);
+  }
+}
+
 export class RotaryDial {
   constructor({
     el = null,
@@ -331,23 +541,37 @@ export class RotaryDial {
     this._lastVal = 0;
     this._accum = 0;
     this._didDrag = false;
+    this._stepsEmitted = 0;
+    this._inDeadzone = false;
     this._tapDelta = 1;
+    this._wheelAccum = new WheelAccumulator();
     if (el) this._bind();
   }
 
-  begin(val, tapDelta = 1) {
+  begin(val, tapDelta = 1, inDeadzone = false) {
     this._active = true;
     this._startX = val;
     this._lastVal = val;
     this._accum = 0;
     this._didDrag = false;
+    this._stepsEmitted = 0;
+    this._inDeadzone = inDeadzone;
     this._tapDelta = tapDelta;
   }
 
   moveRadialOffset(dx, dy) {
     if (!this._active) return 0;
-    if (Math.hypot(dx, dy) < this._deadzonePx) return 0;
-    return this.move(Math.atan2(dy, dx));
+    if (Math.hypot(dx, dy) < this._deadzonePx) {
+      this._inDeadzone = true;
+      return 0;
+    }
+    const angle = Math.atan2(dy, dx);
+    if (this._inDeadzone) {
+      this._inDeadzone = false;
+      this._lastVal = angle;
+      return 0;
+    }
+    return this.move(angle);
   }
 
   move(val) {
@@ -358,15 +582,20 @@ export class RotaryDial {
     if (this._mode === 'radial') {
       while (delta > Math.PI) delta -= 2 * Math.PI;
       while (delta < -Math.PI) delta += 2 * Math.PI;
+      if (Math.abs(delta) > 1e-6) this._didDrag = true;
       this._accum += (delta * 180) / Math.PI;
-      return this._emitSteps(this._stepDeg);
+      const emitted = this._emitSteps(this._stepDeg);
+      this._stepsEmitted += Math.abs(emitted);
+      return emitted;
     }
 
     if (Math.abs(val - this._startX) >= this._dragThresholdPx) {
       this._didDrag = true;
     }
     this._accum += delta;
-    return this._emitSteps(this._stepPx);
+    const emitted = this._emitSteps(this._stepPx);
+    this._stepsEmitted += Math.abs(emitted);
+    return emitted;
   }
 
   _emitSteps(threshold) {
@@ -386,14 +615,34 @@ export class RotaryDial {
 
   end(emitTap = false) {
     const dragged = this._didDrag;
+    const stepsEmitted = this._stepsEmitted;
+    const accum = this._accum;
     const tapDelta = this._tapDelta;
     this._active = false;
     this._accum = 0;
     this._didDrag = false;
-    if (emitTap && !dragged && this._mode === 'linear') {
-      this._onStep(tapDelta);
+    this._stepsEmitted = 0;
+    this._inDeadzone = false;
+    if (emitTap && this._mode === 'linear') {
+      if (!dragged) {
+        this._onStep(tapDelta);
+      } else if (stepsEmitted === 0 && Math.abs(accum) >= this._dragThresholdPx) {
+        this._onStep(Math.sign(accum));
+      }
     }
     return dragged;
+  }
+
+  handleWheel(e) {
+    e.preventDefault?.();
+    const steps = this._wheelAccum.consume(e);
+    if (!steps) return 0;
+    const dir = Math.sign(steps);
+    const count = Math.abs(steps);
+    for (let i = 0; i < count; i += 1) {
+      this._onStep(dir);
+    }
+    return steps;
   }
 
   _radialOffset(e) {
@@ -414,7 +663,7 @@ export class RotaryDial {
 
       if (this._mode === 'radial') {
         const { dx, dy } = this._radialOffset(e);
-        this.begin(Math.atan2(dy, dx));
+        this.begin(Math.atan2(dy, dx), 1, Math.hypot(dx, dy) < this._deadzonePx);
       } else {
         const half = e.target.closest?.('.dial-half');
         let tapDelta = 1;
@@ -446,15 +695,24 @@ export class RotaryDial {
     };
     this._el.addEventListener('pointerup', onEnd);
     this._el.addEventListener('pointercancel', onEnd);
+    this._el.addEventListener('lostpointercapture', onEnd);
 
-    this._el.addEventListener('wheel', (e) => {
-      e.preventDefault();
-      this._onStep(e.deltaY > 0 ? 1 : -1);
-    }, { passive: false });
+    this._el.addEventListener('keydown', (e) => {
+      if ((e.key === 'Enter' || e.key === ' ') && !e.repeat) {
+        const half = e.target?.closest?.('.dial-half');
+        if (!half) return;
+        e.preventDefault();
+        e.stopPropagation?.();
+        this._onStep(Number(half.dataset.delta || 1));
+      }
+    });
+
+    this._el.addEventListener('wheel', (e) => this.handleWheel(e), { passive: false });
   }
 
   reset() {
     this._ptrId = null;
+    this._wheelAccum.reset();
     this._el?.classList?.remove('is-active');
     this.end(false);
   }
@@ -521,6 +779,7 @@ export class SlideToggle {
     const onEnd = (e) => this.tryPointerUp(e.pointerId, e.clientX, e.type === 'pointerup');
     this._el.addEventListener('pointerup', onEnd);
     this._el.addEventListener('pointercancel', onEnd);
+    this._el.addEventListener('lostpointercapture', onEnd);
 
     this._el.addEventListener('keydown', (e) => {
       if ((e.key === 'Enter' || e.key === ' ') && !e.repeat) {
@@ -543,17 +802,24 @@ export class SlideToggle {
 }
 
 export class TouchPanel {
-  constructor({ el = null, hudEl = null, sendTouch }) {
+  constructor({
+    el = null,
+    hudEl = null,
+    sendTouch,
+    isFlipped = () => false,
+    getBounds = () => ({ width: 640, height: 480 }),
+  }) {
     this._el = el;
     this._hudEl = hudEl;
     this._sendTouch = sendTouch;
+    this._isFlipped = isFlipped;
+    this._getBounds = getBounds;
     this._ptrId = null;
     this._active = false;
+    this._tap = null;
+    this._startPt = { x: 0, y: 0 };
     this._lastPt = { x: 0, y: 0 };
-    this._latestMove = null;
-    this._downPromise = null;
-    this._moveInFlight = false;
-    this._movePromise = null;
+    this._chain = Promise.resolve();
     if (el) this._bind();
   }
 
@@ -565,67 +831,115 @@ export class TouchPanel {
     return { ...this._lastPt };
   }
 
-  async _pumpMove() {
-    if (this._moveInFlight || !this._latestMove || !this._active) return;
-    this._moveInFlight = true;
-    this._movePromise = (async () => {
+  _enqueue(fn) {
+    const next = this._chain.then(fn, fn);
+    this._chain = next.catch(() => {});
+    return next;
+  }
+
+  _sendTouchSafe(action, pt) {
+    return Promise.resolve()
+      .then(() => this._sendTouch(action, pt))
+      .catch(() => {});
+  }
+
+  _pumpMove(tap) {
+    if (tap.moveInFlight || !tap.active || !tap.latestMove) return;
+    tap.moveInFlight = true;
+    this._enqueue(async () => {
       try {
-        if (this._downPromise) await this._downPromise;
-        while (this._active && this._latestMove) {
-          const pt = this._latestMove;
-          this._latestMove = null;
-          await this._sendTouch('move', pt);
+        while (tap.active && tap.latestMove) {
+          const pt = tap.latestMove;
+          tap.latestMove = null;
+          tap.sentMoveCount += 1;
+          await this._sendTouchSafe('move', pt);
         }
       } finally {
-        this._moveInFlight = false;
-        this._movePromise = null;
+        tap.moveInFlight = false;
       }
-    })();
-    await this._movePromise;
+    });
   }
 
   down(pt) {
     if (this._active) return false;
+    const tap = {
+      startPt: { x: pt.x, y: pt.y },
+      lastPt: { x: pt.x, y: pt.y },
+      sentMoveCount: 0,
+      latestMove: null,
+      active: true,
+      moveInFlight: false,
+    };
     this._active = true;
-    this._lastPt = { x: pt.x, y: pt.y };
-    this._latestMove = null;
-    this._downPromise = Promise.resolve(this._sendTouch('down', this._lastPt)).catch(() => {});
+    this._tap = tap;
+    this._startPt = tap.startPt;
+    this._lastPt = tap.lastPt;
+    this._enqueue(() => this._sendTouchSafe('down', tap.startPt));
     return true;
   }
 
   move(pt) {
-    if (!this._active) return;
-    this._lastPt = { x: pt.x, y: pt.y };
-    this._latestMove = this._lastPt;
-    this._pumpMove();
+    if (!this._active || !this._tap) return;
+    const tap = this._tap;
+    tap.lastPt = { x: pt.x, y: pt.y };
+    this._lastPt = tap.lastPt;
+    tap.latestMove = tap.lastPt;
+    this._pumpMove(tap);
   }
 
-  async up(pt = null) {
-    if (!this._active) return false;
+  up(pt = null, { syntheticSwipe = true } = {}) {
+    if (!this._active || !this._tap) return Promise.resolve(false);
+    const tap = this._tap;
     this._active = false;
+    this._tap = null;
     this._ptrId = null;
-    if (pt) this._lastPt = { x: pt.x, y: pt.y };
-    const finalPt = { x: this._lastPt.x, y: this._lastPt.y };
-    this._latestMove = null;
-    if (this._downPromise) await this._downPromise;
-    if (this._movePromise) await this._movePromise;
-    await Promise.resolve(this._sendTouch('up', finalPt)).catch(() => {});
-    return true;
+    tap.active = false;
+    tap.latestMove = null;
+    if (pt) {
+      tap.lastPt = { x: pt.x, y: pt.y };
+      this._lastPt = tap.lastPt;
+    }
+    const startPt = { x: tap.startPt.x, y: tap.startPt.y };
+    const finalPt = { x: tap.lastPt.x, y: tap.lastPt.y };
+    return this._enqueue(async () => {
+      if (
+        syntheticSwipe
+        && tap.sentMoveCount === 0
+        && Math.hypot(finalPt.x - startPt.x, finalPt.y - startPt.y) >= 8
+      ) {
+        const midPt = {
+          x: Math.round((startPt.x + finalPt.x) / 2),
+          y: Math.round((startPt.y + finalPt.y) / 2),
+        };
+        tap.sentMoveCount += 2;
+        await this._sendTouchSafe('move', midPt);
+        await this._sendTouchSafe('move', finalPt);
+      }
+      await this._sendTouchSafe('up', finalPt);
+      return true;
+    });
   }
 
   reset() {
-    return this.up(null);
+    if (this._hudEl) this._hudEl.hidden = true;
+    return this.up(null, { syntheticSwipe: false });
   }
 
   _mapPoint(e) {
     const r = this._el.getBoundingClientRect();
     if (!r.width || !r.height) return { x: 0, y: 0 };
+    const bounds = this._getBounds?.() || {};
+    const maxX = Math.max(1, Math.round(Number(bounds.width) || 640) - 1);
+    const maxY = Math.max(1, Math.round(Number(bounds.height) || 480) - 1);
     const rx = (e.clientX - r.left) / r.width;
     const ry = (e.clientY - r.top) / r.height;
-    return {
-      x: Math.max(0, Math.min(639, Math.round(rx * 639))),
-      y: Math.max(0, Math.min(479, Math.round(ry * 479))),
-    };
+    let x = Math.max(0, Math.min(maxX, Math.round(rx * maxX)));
+    let y = Math.max(0, Math.min(maxY, Math.round(ry * maxY)));
+    if (this._isFlipped?.()) {
+      x = maxX - x;
+      y = maxY - y;
+    }
+    return { x, y };
   }
 
   _bind() {
@@ -655,10 +969,15 @@ export class TouchPanel {
 
     const onEnd = (e) => {
       if (!this._active || e.pointerId !== this._ptrId) return;
-      this.up(this._mapPoint(e));
+      const isCancel = e.type === 'pointercancel' || e.type === 'lostpointercapture';
+      if (this._hudEl && (isCancel || e.pointerType === 'touch')) {
+        this._hudEl.hidden = true;
+      }
+      this.up(this._mapPoint(e), { syntheticSwipe: !isCancel });
     };
     this._el.addEventListener('pointerup', onEnd);
     this._el.addEventListener('pointercancel', onEnd);
+    this._el.addEventListener('lostpointercapture', onEnd);
     this._el.addEventListener('pointerleave', () => {
       if (!this._active && this._hudEl) this._hudEl.hidden = true;
     });
@@ -676,9 +995,12 @@ export class HardwareInputController {
     return control;
   }
 
-  async resetAll() {
+  async resetAll({ releaseTransport = true } = {}) {
     const resets = this._controls.map((c) => c.reset());
-    await Promise.all([...resets, this._transport.releaseAll()]);
+    if (releaseTransport && this._transport) {
+      resets.push(this._transport.releaseAll());
+    }
+    await Promise.all(resets);
   }
 
   attachWindowGuards(win, doc, signal = null) {
@@ -738,6 +1060,7 @@ export class ModeDial {
     this._accum = 0;
     this._didDrag = false;
     this._tapDelta = 1;
+    this._wheelAccum = new WheelAccumulator();
 
     if (el) {
       this._syncElement();
@@ -831,10 +1154,12 @@ export class ModeDial {
   handleKeyDown(e) {
     if (e.key === 'ArrowLeft') {
       e.preventDefault?.();
+      e.stopPropagation?.();
       return this.step(-1);
     }
     if (e.key === 'ArrowRight') {
       e.preventDefault?.();
+      e.stopPropagation?.();
       return this.step(1);
     }
     return false;
@@ -861,6 +1186,7 @@ export class ModeDial {
       if (e.button !== 0 && e.pointerType === 'mouse') return;
       if (this._ptrId !== null) return;
       e.preventDefault();
+      this._el.blur?.();
       try { this._el.setPointerCapture(e.pointerId); } catch {}
       this._ptrId = e.pointerId;
       this._el.classList?.add('is-active');
@@ -882,10 +1208,17 @@ export class ModeDial {
     };
     this._el.addEventListener('pointerup', onEnd, opts);
     this._el.addEventListener('pointercancel', onEnd, opts);
+    this._el.addEventListener('lostpointercapture', onEnd, opts);
 
     this._el.addEventListener('wheel', (e) => {
       e.preventDefault();
-      this.step(e.deltaY > 0 ? 1 : -1);
+      const steps = this._wheelAccum.consume(e);
+      if (!steps) return;
+      const dir = Math.sign(steps);
+      const count = Math.abs(steps);
+      for (let i = 0; i < count; i += 1) {
+        this.step(dir);
+      }
     }, wheelOpts);
 
     this._el.addEventListener('keydown', (e) => this.handleKeyDown(e), opts);
@@ -893,6 +1226,7 @@ export class ModeDial {
 
   reset() {
     this._ptrId = null;
+    this._wheelAccum.reset();
     this._el?.classList?.remove('is-active');
     this.end(false);
   }
@@ -976,14 +1310,17 @@ export class MultiPositionSwitch {
   handleKeyDown(e) {
     if (e.key === 'ArrowLeft') {
       e.preventDefault?.();
+      e.stopPropagation?.();
       return this.setIndex(this._index - 1, true);
     }
     if (e.key === 'ArrowRight') {
       e.preventDefault?.();
+      e.stopPropagation?.();
       return this.setIndex(this._index + 1, true);
     }
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault?.();
+      e.stopPropagation?.();
       return this.cycle(1);
     }
     return false;
@@ -1015,9 +1352,18 @@ export class MultiPositionSwitch {
     this._el.addEventListener('click', (e) => {
       const seg = e.target?.closest?.('[data-switch-index]');
       if (seg) {
-        this.selectPosition(Number(seg.dataset.switchIndex));
+        const idx = Number(seg.dataset.switchIndex);
+        if (idx === this._index) {
+          this.cycle(1);
+        } else {
+          this.selectPosition(idx);
+        }
       } else {
         this.cycle(1);
+      }
+      if (e.detail > 0) {
+        seg?.blur?.();
+        this._el.blur?.();
       }
     }, opts);
     this._el.addEventListener('keydown', (e) => this.handleKeyDown(e), opts);

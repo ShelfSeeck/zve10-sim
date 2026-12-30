@@ -27,7 +27,7 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-:where(button, input, [tabindex="0"]):focus-visible {
+:where(button, input, select, [tabindex="0"]):focus-visible {
   outline: 2px solid #ffffff;
   outline-offset: 2px;
 }
@@ -337,6 +337,11 @@ body {
   color: #7ee787;
 }
 
+.flag-pill.is-warn {
+  background: #3d2a10;
+  color: #f0b357;
+}
+
 .log-cols {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -461,7 +466,13 @@ body {
   pointer-events: none;
 }
 
-.camera-stage.is-disabled :is(.hotspot, .hotspot-dial, .hotspot-wheel-ring, .hotspot-rocker, .hotspot-mode-dial, .hotspot-multi-switch, .touch-surface) {
+#btn-power[aria-pressed="false"] {
+  background: rgba(0, 0, 0, 0.55);
+  outline: 1px solid rgba(255, 255, 255, 0.25);
+  outline-offset: -1px;
+}
+
+.camera-stage.is-disabled :is(.hotspot:not(#btn-power), .hotspot-dial, .hotspot-wheel-ring, .hotspot-rocker, .hotspot-mode-dial, .hotspot-multi-switch, .touch-surface) {
   pointer-events: none;
   opacity: 0.45;
 }

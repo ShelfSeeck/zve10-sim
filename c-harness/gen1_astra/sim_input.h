@@ -4,7 +4,127 @@
 #ifndef SIM_INPUT_H
 #define SIM_INPUT_H
 
+#include <pthread.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "../common/sim_wire.h"
+
+/* Sony _InfraInputEvent wire layout */
+typedef struct sim_infra_ev {
+    uint32_t w0;
+    uint32_t w1;
+    uint32_t w2;
+    uint32_t w3;
+    uint32_t w4;
+    uint32_t w5;
+    uint32_t w6;
+    uint32_t w7;
+    uint32_t w8;
+    uint32_t w9;
+    uint32_t w10;
+    uint32_t w11;
+} sim_infra_ev_t;
+
+typedef struct {
+    int is_tp;
+    void *fn;
+    sim_infra_ev_t pkt;
+} sim_queued_ev_t;
+
+#define SIM_EVQ_CAP           256u
+#define SIM_TP_MOVE_STATUS    0x80000001u
+#define SIM_KEY_REPEAT_DELAY  500ull
+#define SIM_KEY_REPEAT_PERIOD 150ull
+
+typedef struct {
+    sim_queued_ev_t items[SIM_EVQ_CAP];
+    unsigned head;
+    unsigned tail;
+} sim_evq_ring_t;
+
+/* Pure ring-buffer push with consecutive touch-move coalescing.
+ * Returns: 1 = queued new slot, 2 = coalesced into previous pending move, -1 = full (dropped). */
+SIM_MAYBE_UNUSED static int sim_evq_ring_push(sim_evq_ring_t *q, int is_tp, void *fn,
+                                              const sim_infra_ev_t *pkt)
+{
+    if (!q || !pkt) return -1;
+    if (is_tp && pkt->w2 == SIM_TP_MOVE_STATUS && q->head != q->tail) {
+        unsigned prev = (q->head + SIM_EVQ_CAP - 1u) % SIM_EVQ_CAP;
+        if (q->items[prev].is_tp && q->items[prev].pkt.w2 == SIM_TP_MOVE_STATUS) {
+            q->items[prev].fn = fn;
+            q->items[prev].pkt = *pkt;
+            return 2;
+        }
+    }
+    unsigned next = (q->head + 1u) % SIM_EVQ_CAP;
+    if (next == q->tail) return -1;
+    q->items[q->head].is_tp = is_tp;
+    q->items[q->head].fn = fn;
+    q->items[q->head].pkt = *pkt;
+    q->head = next;
+    return 1;
+}
+
+SIM_MAYBE_UNUSED static int sim_evq_ring_pop(sim_evq_ring_t *q, sim_queued_ev_t *out)
+{
+    if (!q || !out || q->tail == q->head) return 0;
+    *out = q->items[q->tail];
+    q->tail = (q->tail + 1u) % SIM_EVQ_CAP;
+    return 1;
+}
+
+/* Only navigation arrows and power-zoom rocker should auto-repeat while held. */
+SIM_MAYBE_UNUSED static int sim_is_repeatable_key(uint32_t base)
+{
+    uint32_t code = base & ~0xFu;
+    return (code == 0x15010050u || /* UP */
+            code == 0x15010060u || /* DOWN */
+            code == 0x15010070u || /* RIGHT */
+            code == 0x15010080u || /* LEFT */
+            code == 0x15010200u || /* ZOOM_T */
+            code == 0x15010210u) ? 1 : 0; /* ZOOM_W */
+}
+
+/* Pure helpers for poll()-based repeat/watchdog scheduling in sim_transport_main. */
+SIM_MAYBE_UNUSED static int sim_held_key_remaining_ms(uint32_t held_code,
+                                                      uint64_t next_ms,
+                                                      uint64_t now_ms)
+{
+    if (held_code == 0u) return -1;
+    if (now_ms >= next_ms) return 0;
+    uint64_t diff = next_ms - now_ms;
+    return (diff > 60000ull) ? 60000 : (int)diff;
+}
+
+#define SIM_TRANSPORT_IDLE_POLL_MS 50
+
+SIM_MAYBE_UNUSED static int sim_min_nonneg_timeout(int a, int b)
+{
+    if (a < 0) return b;
+    if (b < 0) return a;
+    return (a < b) ? a : b;
+}
+
+SIM_MAYBE_UNUSED static int sim_transport_poll_timeout_ms(int key_tmo, int wd_tmo)
+{
+    int tmo = sim_min_nonneg_timeout(key_tmo, wd_tmo);
+    return (tmo >= 0) ? tmo : SIM_TRANSPORT_IDLE_POLL_MS;
+}
+
+#ifndef SIM_INPUT_HOST_TEST
+
 #include <dlfcn.h>
+
+/* Forward declarations resolved by sim_model_bridge.h (included right after sim_input.h) */
+static void     sim_install_model_bridge(void);
+static void     sim_model_bridge_tick_on_ui(void);
+static int      sim_model_bridge_has_pending(void);
+static int      sim_model_bridge_needs_watchdog(void);
+static int      sim_model_bridge_sd_rescan(void);
+static uint32_t sim_exp_mode_to_rec_view(int exp_mode);
+static uint8_t sim_shoot_exp_to_bkup_val(int shoot_mode, int exp_mode);
 
 #ifndef SIM_GEN1_P_VIEW_MANAGER
 #define SIM_GEN1_P_VIEW_MANAGER     0x149221cu
@@ -129,7 +249,7 @@ static void sim_handle_log_status(const char *arg)
         f_caut = (fn_bool_t)sim_resolve_sym("_ZN27CmnForUseMultipleViewStatus20getCautionModeStatusEv");
         f_ufb  = (fn_bool_t)sim_resolve_sym("_ZN27CmnForUseMultipleViewStatus28getUserFeedBackCautionStatusEv");
         f_init = (fn_bool_t)sim_resolve_sym("_ZN27CmnForUseMultipleViewStatus16getInitialStatusEv");
-        f_idn  = (fn_bool_t)sim_resolve_sym("_ZN27CmnForUseMultipleViewStatus15isSetInitDoneEv");
+        f_idn  = (fn_bool_t)sim_resolve_sym("_ZN27CmnForUseMultipleViewStatus13isSetInitDoneEv");
         f_wb   = (fn_bool_t)sim_resolve_sym("_ZN27CmnForUseMultipleViewStatus20getWBExistenceStatusEv");
         f_pb   = (fn_bool_t)sim_resolve_sym("_ZN27CmnForUseMultipleViewStatus20getPbExistenceStatusEv");
         resolved = 1;
@@ -147,42 +267,29 @@ static void sim_handle_log_status(const char *arg)
               sim_present_seq);
 }
 
-/* Sony _InfraInputEvent wire layout */
-typedef struct sim_infra_ev {
-    uint32_t w0;
-    uint32_t w1;
-    uint32_t w2;
-    uint32_t w3;
-    uint32_t w4;
-    uint32_t w5;
-    uint32_t w6;
-    uint32_t w7;
-    uint32_t w8;
-    uint32_t w9;
-    uint32_t w10;
-    uint32_t w11;
-} sim_infra_ev_t;
-
-typedef struct {
-    int is_tp;
-    void *fn;
-    sim_infra_ev_t pkt;
-} sim_queued_ev_t;
-
 typedef struct {
     uint32_t vid;
     uint32_t param;
 } sim_openview_req_t;
 
 static pthread_mutex_t sim_evq_mtx = PTHREAD_MUTEX_INITIALIZER;
-static sim_queued_ev_t sim_evq[64];
-static unsigned sim_evq_head = 0, sim_evq_tail = 0;
+static sim_evq_ring_t sim_evq;
 static sim_openview_req_t sim_ovq[8];
 static unsigned sim_ovq_head = 0, sim_ovq_tail = 0;
-static int sim_dial_flipped = 0;
 static volatile int sim_need_ui_sync = 0;
 static volatile int sim_need_open_menu = 0;
+static volatile int sim_pending_shootmode = -1;
+static volatile int sim_pending_flip = -1;
 static volatile int sim_stub_exp_mode = 1;
+static volatile int sim_boot_shoot_waiting = 0;
+
+/* Held-key auto-repeat state (protected by sim_evq_mtx) */
+static uint32_t sim_held_key_code = 0u;
+static void    *sim_held_key_cb = NULL;
+static uint64_t sim_held_key_next_ms = 0ull;
+static uint32_t sim_held_key_rep_cnt = 0u;
+static uint32_t sim_last_rep_code = 0u;
+static uint32_t sim_last_rep_cnt = 0u;
 
 static void sim_wake_ui_repaint(void)
 {
@@ -202,14 +309,11 @@ static void sim_wake_ui_repaint(void)
 static void sim_evq_push(int is_tp, void *fn, const sim_infra_ev_t *pkt)
 {
     pthread_mutex_lock(&sim_evq_mtx);
-    unsigned next = (sim_evq_head + 1u) % 64u;
-    if (next != sim_evq_tail) {
-        sim_evq[sim_evq_head].is_tp = is_tp;
-        sim_evq[sim_evq_head].fn = fn;
-        sim_evq[sim_evq_head].pkt = *pkt;
-        sim_evq_head = next;
-    }
+    int rc = sim_evq_ring_push(&sim_evq, is_tp, fn, pkt);
     pthread_mutex_unlock(&sim_evq_mtx);
+    if (rc < 0) {
+        sim_tline("SIM_WARN evq_drop\n");
+    }
     sim_wake_ui_repaint();
 }
 
@@ -219,33 +323,110 @@ static void sim_handle_keyin(const char *arg)
     uint32_t code = (uint32_t)strtoul(arg, &end, 16);
     if (end == arg) { sim_tline("SIM_ERR bad_keyin\n"); return; }
     while (*end == ' ') ++end;
-    int do_press = 1, do_rel = 1;
-    if (!strcmp(end, "press")) { do_press = 1; do_rel = 0; }
-    else if (!strcmp(end, "release")) { do_press = 0; do_rel = 1; }
-    else if (!strcmp(end, "click") || !*end) { do_press = 1; do_rel = 1; }
-    else { sim_tline("SIM_ERR bad_keyin_mode\n"); return; }
+    int do_press = 0, do_rel = 0, do_rep = 0, has_explicit_rep = 0;
+    uint32_t rep_cnt = 1u;
+    if (!strcmp(end, "press")) {
+        do_press = 1;
+    } else if (!strcmp(end, "release")) {
+        do_rel = 1;
+    } else if (!strncmp(end, "repeat", 6) && (end[6] == '\0' || end[6] == ' ')) {
+        do_rep = 1;
+        if (end[6] == ' ') {
+            unsigned long v = strtoul(end + 7, NULL, 10);
+            if (v > 0ul && v < 10000ul) {
+                rep_cnt = (uint32_t)v;
+                has_explicit_rep = 1;
+            }
+        }
+    } else if (!strcmp(end, "click") || !*end) {
+        do_press = 1;
+        do_rel = 1;
+    } else {
+        sim_tline("SIM_ERR bad_keyin_mode\n");
+        return;
+    }
 
     typedef int (*fn_cb_t)(int, sim_infra_ev_t *);
     static fn_cb_t cb = NULL;
     if (!cb) cb = (fn_cb_t)sim_resolve_sym("_ZN12InputService16callback_convertEiP16_InfraInputEvent");
     if (!cb) { sim_tline("SIM_ERR no_callback_convert\n"); return; }
+
+    uint32_t base = code & ~0xFu;
     sim_infra_ev_t pkt;
-    if (do_press) {
+
+    if (do_rep) {
+        pthread_mutex_lock(&sim_evq_mtx);
+        if (!has_explicit_rep) {
+            if (sim_held_key_code == base) {
+                rep_cnt = ++sim_held_key_rep_cnt;
+            } else if (sim_last_rep_code == base) {
+                rep_cnt = ++sim_last_rep_cnt;
+            } else {
+                sim_last_rep_code = base;
+                sim_last_rep_cnt = 1u;
+                rep_cnt = 1u;
+            }
+        } else {
+            if (sim_held_key_code == base) sim_held_key_rep_cnt = rep_cnt;
+            sim_last_rep_code = base;
+            sim_last_rep_cnt = rep_cnt;
+        }
+        if (sim_held_key_code == base) {
+            sim_held_key_next_ms = sim_mono_ms() + SIM_KEY_REPEAT_PERIOD;
+        }
+        pthread_mutex_unlock(&sim_evq_mtx);
         memset(&pkt, 0, sizeof pkt);
-        pkt.w0 = code & ~0xFu;
+        pkt.w0 = base;
         pkt.w2 = 1u;
         pkt.w4 = 1u;
+        pkt.w5 = rep_cnt;
         sim_evq_push(0, (void *)cb, &pkt);
-        sim_cam_on_key(code & ~0xFu, 1);
+        if (base == SIM_CAM_KEY_ZOOM_W || base == SIM_CAM_KEY_ZOOM_T) {
+            sim_cam_on_key(base, 1);
+        }
+        sim_tline("SIM_KEYIN_OK 0x%08x\n", (unsigned)code);
+        return;
     }
-    if (do_press && do_rel) usleep(25000);
-    if (do_rel) {
+
+    if (do_press) {
         memset(&pkt, 0, sizeof pkt);
-        pkt.w0 = code & ~0xFu;
+        pkt.w0 = base;
+        pkt.w2 = 1u;
+        pkt.w4 = 1u;
+        if (!do_rel) {
+            pthread_mutex_lock(&sim_evq_mtx);
+            sim_last_rep_code = base;
+            sim_last_rep_cnt = 0u;
+            if (sim_is_repeatable_key(base)) {
+                sim_held_key_code = base;
+                sim_held_key_cb = (void *)cb;
+                sim_held_key_next_ms = sim_mono_ms() + SIM_KEY_REPEAT_DELAY;
+                sim_held_key_rep_cnt = 0u;
+            }
+            pthread_mutex_unlock(&sim_evq_mtx);
+        }
+        sim_evq_push(0, (void *)cb, &pkt);
+        sim_cam_on_key(base, 1);
+    }
+    if (do_press && do_rel) usleep(5000);
+    if (do_rel) {
+        pthread_mutex_lock(&sim_evq_mtx);
+        if (sim_held_key_code == base) {
+            sim_held_key_code = 0u;
+            sim_held_key_cb = NULL;
+            sim_held_key_rep_cnt = 0u;
+        }
+        if (sim_last_rep_code == base) {
+            sim_last_rep_code = 0u;
+            sim_last_rep_cnt = 0u;
+        }
+        pthread_mutex_unlock(&sim_evq_mtx);
+        memset(&pkt, 0, sizeof pkt);
+        pkt.w0 = base;
         pkt.w3 = 1u;
         pkt.w4 = 1u;
         sim_evq_push(0, (void *)cb, &pkt);
-        sim_cam_on_key(code & ~0xFu, 0);
+        sim_cam_on_key(base, 0);
     }
     sim_tline("SIM_KEYIN_OK 0x%08x\n", (unsigned)code);
 }
@@ -260,22 +441,29 @@ static void sim_handle_dial(const char *arg)
     }
     typedef int (*fn_cb_t)(int, sim_infra_ev_t *);
     static fn_cb_t cb = NULL;
-    if (!cb) cb = (fn_cb_t)sim_resolve_sym("_ZN12InputService16callback_convertEiP16_InfraInputEvent");
-    if (!cb) { sim_tline("SIM_ERR no_callback_convert\n"); return; }
-    uint32_t code = 0;
-    if (!strcmp(which, "top")) code = sim_dial_flipped ? 0x150700D0u : 0x15070030u;
-    else if (!strcmp(which, "wheel")) code = sim_dial_flipped ? 0x150701C0u : 0x15070040u;
+    if (!cb) {
+        cb = (fn_cb_t)sim_resolve_sym("_ZN12InputService26callback_dial_signed_speedEiP16_InfraInputEvent");
+#if defined(SIM_GEN1_P_VIEW_MANAGER) && (SIM_GEN1_P_VIEW_MANAGER == 0x149221cu)
+        if (!cb && object_base) cb = (fn_cb_t)(object_base + 0x11ece5u);
+#endif
+    }
+    if (!cb) { sim_tline("SIM_ERR no_callback_dial\n"); return; }
+
+    uint32_t code = 0u;
+    if (!strcmp(which, "top"))        code = 0x15070030u;
+    else if (!strcmp(which, "wheel")) code = 0x15070040u;
     else { sim_tline("SIM_ERR bad_dial_name\n"); return; }
 
     if (delta > 32) delta = 32;
     else if (delta < -32) delta = -32;
     int steps = delta < 0 ? -delta : delta;
+    uint32_t step_val = (delta > 0) ? 1u : (uint32_t)-1;
     for (int i = 0; i < steps; ++i) {
         sim_infra_ev_t pkt;
         memset(&pkt, 0, sizeof pkt);
         pkt.w0 = code;
-        pkt.w2 = (delta > 0) ? 1u : 0u;
-        pkt.w3 = (delta < 0) ? 1u : 0u;
+        pkt.w2 = step_val;
+        pkt.w3 = step_val;
         pkt.w4 = 1u;
         sim_evq_push(0, (void *)cb, &pkt);
         if (i + 1 < steps) usleep(12000);
@@ -310,7 +498,7 @@ static void sim_handle_touch(const char *arg)
     if (!strcmp(op, "tap")) usleep(12000);
     if (!strcmp(op, "move")) {
         memset(&pkt, 0, sizeof pkt);
-        pkt.w0 = 0x11013001u; pkt.w1 = xy; pkt.w2 = 1u; pkt.w4 = 0x0002u;
+        pkt.w0 = 0x11013001u; pkt.w1 = xy; pkt.w2 = SIM_TP_MOVE_STATUS; pkt.w4 = 0x0002u;
         sim_evq_push(1, (void *)tp, &pkt);
     }
     if (!strcmp(op, "up") || !strcmp(op, "tap")) {
@@ -323,15 +511,30 @@ static void sim_handle_touch(const char *arg)
     }
 }
 
+static void sim_do_flip_on_ui(int fl)
+{
+    typedef void (*fn_r180_t)(int);
+    typedef void (*fn_flip_t)(int, int);
+    static fn_r180_t fn_r180 = NULL;
+    static fn_flip_t fn_flip = NULL;
+    static int flip_resolved = 0;
+    if (!flip_resolved && object_base) {
+        fn_r180 = (fn_r180_t)sim_resolve_sym("_ZN12InputService16setViewCoordR180Eb");
+        fn_flip = (fn_flip_t)sim_resolve_sym("_ZN12InputService13setFlipStatusEbb");
+        flip_resolved = 1;
+    }
+    if (fn_r180) fn_r180(fl);
+    if (fn_flip) fn_flip(fl, 1);
+    sim_tline("SIM_FLIP_OK %d r180=%p flip=%p\n", fl, (void *)fn_r180, (void *)fn_flip);
+}
+
 static void sim_handle_flip(const char *arg)
 {
     int fl = atoi(arg) ? 1 : 0;
     sim_flipped = fl;
-    typedef void (*fn_r180_t)(int, int);
-    fn_r180_t fn_r180 = (fn_r180_t)sim_resolve_sym("_ZN12InputService16setViewCoordR180Eb");
-    if (fn_r180) fn_r180(fl, fl);
-    sim_dial_flipped = fl;
-    sim_tline("SIM_FLIP_OK %d r180=%p\n", fl, (void *)fn_r180);
+    __sync_lock_test_and_set(&sim_pending_flip, fl);
+    __sync_lock_test_and_set(&sim_need_ui_sync, 1);
+    sim_wake_ui_repaint();
 }
 
 static void sim_queue_openview(uint32_t vid, uint32_t param)
@@ -381,6 +584,79 @@ static void sim_handle_openview(const char *arg)
     sim_queue_openview((uint32_t)vid, (uint32_t)param);
 }
 
+static void sim_do_shootmode_on_ui(int sm)
+{
+    if (!object_base || !views_base) return;
+    sim_cam_state_t st;
+    sim_cam_snapshot(&st);
+
+    /* Write native Sony Backup keys matching CmnViewExpMode::openNextShootingView
+     * (viewUnified2.so:0x6d26ea..0x6d2874):
+     *   0x01071d27: shoot mode (0=Still, 1=Movie, 2=S&Q)
+     *   0x0107156a: S&Q flag (0=Still/Movie, 1=S&Q)
+     *   0x010708bf: exposure dial byte (0x01..0x05=Still, 0x14=Movie, 0x27=S&Q) */
+    typedef int (*fn_bk_write_t)(int, const void *);
+    static fn_bk_write_t fn_bk = NULL;
+    static int bk_checked = 0;
+    if (!bk_checked) {
+        fn_bk = (fn_bk_write_t)sim_resolve_sym("_ZN21CmnViewModelIfWrapper11backupWriteEiPKv");
+        if (!fn_bk) fn_bk = (fn_bk_write_t)sim_resolve_sym("_ZN13BackupManager10Bkup_WriteEiPKv");
+        bk_checked = 1;
+    }
+    if (fn_bk) {
+        uint8_t mode_buf[4] = { (uint8_t)sm, 0u, 0u, 0u };
+        uint8_t exp_buf[4]  = { sim_shoot_exp_to_bkup_val(sm, st.exp_mode), 0u, 0u, 0u };
+        (void)fn_bk(0x01071d27, mode_buf);
+        /* Match CmnViewExpMode::openNextShootingView (viewUnified2.so:0x6d26ea..0x6d28cc):
+         * only write S&Q flag 0x0107156a for Movie/S&Q so ViewMovieRecPatch::UserTerminate
+         * does not see it cleared prematurely during S&Q/Movie -> Still teardown. */
+        if (sm != SIM_CAM_SHOOT_STILL) {
+            uint8_t sq_buf[4] = { (sm == SIM_CAM_SHOOT_SQ) ? 1u : 0u, 0u, 0u, 0u };
+            (void)fn_bk(0x0107156a, sq_buf);
+        }
+        (void)fn_bk(0x010708bf, exp_buf);
+    }
+
+    /* Note: do NOT call CmnForUseMultipleViewStatus::setMovieModeStatus() before the old
+     * shooting view closes — CmnViewExpMode::openNextShootingView (0x6d2624..0x6d2880) leaves
+     * MovieModeStatus management to ViewMovieRecPatch / ViewStlrec lifecycle transitions so
+     * getCurrentMovieModelId() stays consistent during ViewMovieRecPatch teardown. */
+
+#if !SIM_GEN1_VIEW_IS_STRING
+    uint32_t target_vid = (sm == SIM_CAM_SHOOT_STILL) ? SIM_GEN1_VIEW_SHOOT_ID : SIM_GEN1_VIEW_MOVIE_ID;
+    /* Plain rv (no 0x20000000/0x40000000) selects ViewStlrec full shooting HUD layout 0x0b
+     * in both UserGetLoadInfo (0x296338) and UserGetReloadInfo (0x2963b8). */
+    uint32_t boot_elem = (sm == SIM_CAM_SHOOT_MOVIE) ? 0x20000012u :
+                         (sm == SIM_CAM_SHOOT_SQ)    ? 0x20000013u :
+                         sim_exp_mode_to_rec_view(st.exp_mode);
+
+    /* Match CmnViewExpMode::openNextShootingView (viewUnified2.so:0x6d287c):
+     * open shooting view directly via viewManagerIf::openView(vid, boot_elem). */
+    typedef void (*fn_vmif_openview_t)(int, int);
+    static fn_vmif_openview_t fn_vmif_ov = NULL;
+    static int vmif_checked = 0;
+    if (!vmif_checked) {
+        fn_vmif_ov = (fn_vmif_openview_t)sim_resolve_sym("_ZN13viewManagerIf8openViewEii");
+        vmif_checked = 1;
+    }
+    if (fn_vmif_ov) {
+        fn_vmif_ov((int)target_vid, (int)boot_elem);
+    } else {
+        uintptr_t mgr = 0;
+        uintptr_t root = sim_find_view_root(object_base, &mgr, 0, NULL);
+        if (root) {
+#if SIM_GEN1_OPEN_VIEW_FN != 0
+            ((void (*)(void *, int, int))(views_base + SIM_GEN1_OPEN_VIEW_FN))(
+                (void *)(root + SIM_GEN1_OWNER_OFF), (int)target_vid, (int)boot_elem);
+#else
+            (void)sim_invoke_vtable_openview(root, (uintptr_t)target_vid, boot_elem);
+#endif
+        }
+    }
+#endif
+    sim_cam_notify(SIM_CAM_NOTIFY_EXPOSURE);
+}
+
 static void sim_handle_shootmode(const char *arg)
 {
     char mode[16] = {0};
@@ -388,20 +664,25 @@ static void sim_handle_shootmode(const char *arg)
         sim_tline("SIM_ERR bad_shootmode\n");
         return;
     }
-#if SIM_GEN1_VIEW_IS_STRING
-    sim_tline("SIM_SHOOTMODE_OK %s view=%s\n", mode, SIM_GEN1_VIEW_SHOOT_STR);
-#else
-    uint32_t vid = SIM_GEN1_VIEW_SHOOT_ID;
-    if (!strcmp(mode, "movie") || !strcmp(mode, "1") ||
-        !strcmp(mode, "sq") || !strcmp(mode, "2")) {
-        vid = SIM_GEN1_VIEW_MOVIE_ID;
-    } else if (!strcmp(mode, "still") || !strcmp(mode, "0")) {
-        vid = SIM_GEN1_VIEW_SHOOT_ID;
+    int sm = SIM_CAM_SHOOT_STILL;
+    if (!strcmp(mode, "still") || !strcmp(mode, "0")) {
+        sm = SIM_CAM_SHOOT_STILL;
+    } else if (!strcmp(mode, "movie") || !strcmp(mode, "1")) {
+        sm = SIM_CAM_SHOOT_MOVIE;
+    } else if (!strcmp(mode, "sq") || !strcmp(mode, "2")) {
+        sm = SIM_CAM_SHOOT_SQ;
     } else {
         sim_tline("SIM_ERR bad_shootmode\n");
         return;
     }
-    sim_queue_openview(vid, 3u);
+    sim_cam_set_shoot_mode(sm);
+    __sync_lock_test_and_set(&sim_pending_shootmode, sm);
+    __sync_lock_test_and_set(&sim_need_ui_sync, 1);
+    sim_wake_ui_repaint();
+#if SIM_GEN1_VIEW_IS_STRING
+    sim_tline("SIM_SHOOTMODE_OK %s view=%s\n", mode, SIM_GEN1_VIEW_SHOOT_STR);
+#else
+    uint32_t vid = (sm == SIM_CAM_SHOOT_STILL) ? SIM_GEN1_VIEW_SHOOT_ID : SIM_GEN1_VIEW_MOVIE_ID;
     sim_tline("SIM_SHOOTMODE_OK %s view=0x%lx\n", mode, (unsigned long)vid);
 #endif
 }
@@ -411,13 +692,25 @@ static void sim_handle_set_exp_mode(const char *arg)
     int mode = atoi(arg);
     sim_stub_exp_mode = mode;
     sim_cam_sync_exp_mode_from_fw(mode);
+    sim_cam_notify(SIM_CAM_NOTIFY_EXPOSURE);
+    sim_cam_handle_query("");
     sim_tline("SIM_EXP_MODE_SET %d\n", sim_stub_exp_mode);
+    __sync_lock_test_and_set(&sim_need_ui_sync, 1);
+    sim_wake_ui_repaint();
 }
 
 static void sim_handle_set_rec(const char *arg)
 {
     sim_movie_rec = atoi(arg) ? 1 : 0;
+    sim_cam_notify(SIM_CAM_NOTIFY_MOVIE_REC);
     sim_tline("SIM_REC_SET %d\n", sim_movie_rec);
+}
+
+static void sim_handle_sd_rescan(const char *arg)
+{
+    (void)arg;
+    int cnt = sim_model_bridge_sd_rescan();
+    sim_tline("SIM_SD_RESCAN_OK count=%d\n", cnt);
 }
 
 static void sim_handle_repaint(const char *arg)
@@ -433,13 +726,17 @@ static int sim_stub_exp_get(void *self)
 {
     (void)self;
     int fw_mode = sim_cam_get_fw_exp_mode();
-    return (fw_mode >= SIM_CAM_EXP_P && fw_mode <= SIM_CAM_EXP_M) ? fw_mode : sim_stub_exp_mode;
+    int base = (fw_mode >= SIM_CAM_EXP_P && fw_mode <= SIM_CAM_EXP_M) ? fw_mode : sim_stub_exp_mode;
+    return sim_cam_fw_exp_mode_for_shoot(sim_cam_get_shoot_mode(), base);
 }
 static void sim_stub_exp_set(int raw)
 {
-    if (raw >= SIM_CAM_EXP_P && raw <= SIM_CAM_EXP_M) {
-        sim_stub_exp_mode = raw;
-        sim_cam_sync_exp_mode_from_fw(raw);
+    int sm = SIM_CAM_SHOOT_STILL, em = SIM_CAM_EXP_P;
+    if (sim_cam_exp_mode_from_fw_raw(raw, &sm, &em)) {
+        sim_stub_exp_mode = em;
+        sim_cam_sync_exp_mode_from_fw(em);
+        if (raw >= 0x1b) sim_cam_set_shoot_mode(sm);
+        sim_cam_notify(SIM_CAM_NOTIFY_EXPOSURE);
     }
 }
 #endif
@@ -488,25 +785,100 @@ static void sim_handle_open_menu(const char *arg)
     sim_wake_ui_repaint();
 }
 
+static int sim_has_pending_ui_work(void)
+{
+    int pending = 0;
+    pthread_mutex_lock(&sim_evq_mtx);
+    if (sim_evq.head != sim_evq.tail || sim_ovq_head != sim_ovq_tail) {
+        pending = 1;
+    }
+    pthread_mutex_unlock(&sim_evq_mtx);
+    if (pending) return 1;
+    if (__sync_fetch_and_add(&sim_need_open_menu, 0) != 0) return 1;
+    if (__sync_fetch_and_add(&sim_need_ui_sync, 0) != 0) return 1;
+    if (__sync_fetch_and_add(&sim_pending_flip, 0) >= 0) return 1;
+    if (__sync_fetch_and_add(&sim_pending_shootmode, 0) >= 0) return 1;
+    return sim_model_bridge_has_pending();
+}
+
+/* Called only from sim_transport_main() so held-key repeat never busy-spins the RT UI thread. */
+static int sim_held_key_timeout_ms(void)
+{
+    pthread_mutex_lock(&sim_evq_mtx);
+    uint32_t code = sim_held_key_code;
+    void *cb = sim_held_key_cb;
+    uint64_t next_ms = sim_held_key_next_ms;
+    pthread_mutex_unlock(&sim_evq_mtx);
+    if (!code || !cb) return -1;
+    return sim_held_key_remaining_ms(code, next_ms, sim_mono_ms());
+}
+
+static void sim_held_key_fire_repeat(void)
+{
+    uint32_t rep_code = 0u;
+    void *rep_cb = NULL;
+    uint32_t rep_cnt = 0u;
+    pthread_mutex_lock(&sim_evq_mtx);
+    if (sim_held_key_code && sim_held_key_cb) {
+        uint64_t now_ms = sim_mono_ms();
+        if (now_ms >= sim_held_key_next_ms) {
+            sim_held_key_rep_cnt++;
+            sim_held_key_next_ms = now_ms + SIM_KEY_REPEAT_PERIOD;
+            rep_code = sim_held_key_code;
+            rep_cb = sim_held_key_cb;
+            rep_cnt = sim_held_key_rep_cnt;
+        }
+    }
+    pthread_mutex_unlock(&sim_evq_mtx);
+    if (!rep_code || !rep_cb) return;
+    sim_infra_ev_t pkt;
+    memset(&pkt, 0, sizeof pkt);
+    pkt.w0 = rep_code;
+    pkt.w2 = 1u;
+    pkt.w4 = 1u;
+    pkt.w5 = rep_cnt;
+    sim_evq_push(0, rep_cb, &pkt);
+    if (rep_code == SIM_CAM_KEY_ZOOM_W || rep_code == SIM_CAM_KEY_ZOOM_T) {
+        sim_cam_on_key(rep_code, 1);
+    }
+}
+
+static int sim_watchdog_poll_timeout_ms(void)
+{
+    if (__sync_fetch_and_add(&sim_boot_shoot_waiting, 0) != 0) return 30;
+    if (sim_model_bridge_needs_watchdog()) return 30;
+    return -1;
+}
+
 static void sim_run_pending_ui_cmds(void)
 {
     sim_install_cam_stubs();
+    sim_install_model_bridge();
     sim_patch_expmode_once();
     int drained = 0;
     for (;;) {
         sim_queued_ev_t ev;
         pthread_mutex_lock(&sim_evq_mtx);
-        if (sim_evq_tail == sim_evq_head) {
-            pthread_mutex_unlock(&sim_evq_mtx);
-            break;
-        }
-        ev = sim_evq[sim_evq_tail];
-        sim_evq_tail = (sim_evq_tail + 1u) % 64u;
+        int ok = sim_evq_ring_pop(&sim_evq, &ev);
         pthread_mutex_unlock(&sim_evq_mtx);
+        if (!ok) break;
         typedef int (*fn_ev_t)(int, sim_infra_ev_t *);
         if (ev.fn) ((fn_ev_t)ev.fn)(3, &ev.pkt);
         drained = 1;
     }
+
+    int fl = __sync_lock_test_and_set(&sim_pending_flip, -1);
+    if (fl >= 0) {
+        sim_do_flip_on_ui(fl);
+        drained = 1;
+    }
+
+    int sm = __sync_lock_test_and_set(&sim_pending_shootmode, -1);
+    if (sm >= 0) {
+        sim_do_shootmode_on_ui(sm);
+        drained = 1;
+    }
+
     for (;;) {
         sim_openview_req_t ov;
         pthread_mutex_lock(&sim_evq_mtx);
@@ -520,6 +892,9 @@ static void sim_run_pending_ui_cmds(void)
         sim_do_openview_on_ui(ov.vid, ov.param);
         drained = 1;
     }
+
+    sim_model_bridge_tick_on_ui();
+
     int do_menu = __sync_lock_test_and_set(&sim_need_open_menu, 0);
     int do_sync = __sync_lock_test_and_set(&sim_need_ui_sync, 0);
     if (do_menu) {
@@ -551,8 +926,11 @@ static void sim_request_shoot_view(uintptr_t vw_b, uintptr_t root)
         ((void (*)(void *, int))(vw_b + SIM_GEN1_CLOSE_VIEW_FN))(
             (void *)(root + SIM_GEN1_OWNER_OFF), (int)SIM_GEN1_VIEW_CLOSE_ID_1);
     }
+    sim_cam_state_t st;
+    sim_cam_snapshot(&st);
+    uint32_t rv = sim_exp_mode_to_rec_view(st.exp_mode);
     ((void (*)(void *, int, int))(vw_b + SIM_GEN1_OPEN_VIEW_FN))(
-        (void *)(root + SIM_GEN1_OWNER_OFF), (int)SIM_GEN1_VIEW_SHOOT_ID, 3);
+        (void *)(root + SIM_GEN1_OWNER_OFF), (int)SIM_GEN1_VIEW_SHOOT_ID, (int)rv);
 #else
     (void)vw_b;
     (void)sim_invoke_vtable_openview(root, (uintptr_t)SIM_GEN1_VIEW_SHOOT_ID, 3u);
@@ -563,6 +941,7 @@ static void sim_maybe_open_shoot_view(uintptr_t obj_b, uintptr_t vw_b, long cur_
 {
     static int shoot_state = 0; /* 0=not requested, 1=requested, 2=announced */
     static uint64_t shoot_req_frame = 0;
+    static uint64_t shoot_req_ms = 0;
     static int shoot_wait_ticks = 0;
     static int shoot_retries = 0;
     if (shoot_state >= 2 || !obj_b || !vw_b || sim_gettid() != cur_ui_tid) return;
@@ -580,10 +959,17 @@ static void sim_maybe_open_shoot_view(uintptr_t obj_b, uintptr_t vw_b, long cur_
         if (has_shoot) {
             if (sim_present_seq > 0) {
                 shoot_state = 2;
+                __sync_lock_test_and_set(&sim_boot_shoot_waiting, 0);
+#if SIM_GEN1_MENU_ENABLE_FN != 0
+                ((void (*)(int))(vw_b + SIM_GEN1_MENU_ENABLE_FN))(1);
+#endif
+                sim_cam_notify(SIM_CAM_NOTIFY_ALL);
                 sim_tline("SIM_SHOOT_OPENED existing=1\n");
             } else {
                 shoot_req_frame = sim_present_seq;
+                shoot_req_ms = sim_mono_ms();
                 shoot_state = 1;
+                __sync_lock_test_and_set(&sim_boot_shoot_waiting, 1);
                 sim_wake_ui_repaint();
             }
             return;
@@ -592,7 +978,9 @@ static void sim_maybe_open_shoot_view(uintptr_t obj_b, uintptr_t vw_b, long cur_
             *(uint32_t *)(root + SIM_GEN1_OWNER_OFF) != vw_b + SIM_GEN1_OWNER_VPTR ||
             *(uint32_t *)(root + 0x24) != manager) return;
         shoot_req_frame = sim_present_seq;
+        shoot_req_ms = sim_mono_ms();
         shoot_state = 1;
+        __sync_lock_test_and_set(&sim_boot_shoot_waiting, 1);
         shoot_wait_ticks = 0;
         sim_request_shoot_view(vw_b, root);
         sim_wake_ui_repaint();
@@ -601,8 +989,22 @@ static void sim_maybe_open_shoot_view(uintptr_t obj_b, uintptr_t vw_b, long cur_
 
     shoot_wait_ticks++;
     if (has_shoot) {
+#if defined(SIM_GEN1_P_VIEW_MANAGER) && (SIM_GEN1_P_VIEW_MANAGER == 0x149221cu)
+        uint32_t ptree = *(const volatile uint32_t *)(obj_b + 0x1459758u);
+        if (ptree > 0u) {
+            uint64_t now_ms = sim_mono_ms();
+            if ((now_ms >= shoot_req_ms ? (now_ms - shoot_req_ms) : 0ull) < 4000ull) {
+                return;
+            }
+        }
+#endif
         if (sim_present_seq > shoot_req_frame || shoot_wait_ticks >= 20) {
             shoot_state = 2;
+            __sync_lock_test_and_set(&sim_boot_shoot_waiting, 0);
+#if SIM_GEN1_MENU_ENABLE_FN != 0
+            ((void (*)(int))(vw_b + SIM_GEN1_MENU_ENABLE_FN))(1);
+#endif
+            sim_cam_notify(SIM_CAM_NOTIFY_ALL);
             sim_tline("SIM_SHOOT_OPENED root=%p frames=%" PRIu64 "\n", (void *)root, sim_present_seq);
         }
         return;
@@ -618,8 +1020,12 @@ static void sim_maybe_open_shoot_view(uintptr_t obj_b, uintptr_t vw_b, long cur_
         sim_wake_ui_repaint();
     } else if (shoot_wait_ticks >= 25) {
         shoot_state = 2;
+        __sync_lock_test_and_set(&sim_boot_shoot_waiting, 0);
+        sim_cam_notify(SIM_CAM_NOTIFY_ALL);
         sim_tline("SIM_SHOOT_OPENED root=%p fallback=1\n", (void *)root);
     }
 }
+
+#endif /* !SIM_INPUT_HOST_TEST */
 
 #endif

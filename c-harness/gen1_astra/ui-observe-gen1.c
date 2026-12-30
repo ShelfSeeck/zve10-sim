@@ -56,6 +56,8 @@ static uint64_t sim_present_seq;
 static uint64_t sim_draw_t0_us;
 static uint32_t sim_last_draw_us;
 static void sim_run_pending_ui_cmds(void);
+static int  sim_has_pending_ui_work(void);
+static void sim_wake_ui_repaint(void);
 static void thumb_jump(unsigned char *where, uintptr_t to);
 
 static pthread_mutex_t sim_env_mtx = PTHREAD_MUTEX_INITIALIZER;
@@ -99,18 +101,36 @@ static void record(const char *name, uintptr_t value)
         (void)write(2, line, (size_t)length);
 }
 
+static int sim_auto_menu_cached = -1;
+
+static inline int sim_is_auto_menu(void)
+{
+    int v = sim_auto_menu_cached;
+    if (__builtin_expect(v >= 0, 1)) return v;
+    v = (getenv("SIM_AUTO_MENU") != NULL || access("/tmp/sim_auto_menu", F_OK) == 0) ? 1 : 0;
+    sim_auto_menu_cached = v;
+    return v;
+}
+
 #if SIM_GEN1_UI_LOOP_TICK != 0
 static uintptr_t observe_ui_loop_tick(uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d)
 {
-    __sync_lock_test_and_set(&sim_ui_wake_pending, 0);
     if (draw_count > 0) {
+        __sync_lock_test_and_set(&sim_ui_wake_pending, 0);
         ui_tid = sim_gettid();
         sim_run_pending_ui_cmds();
-        if (!(getenv("SIM_AUTO_MENU") || access("/tmp/sim_auto_menu", F_OK) == 0)) {
+        if (!sim_is_auto_menu()) {
             sim_maybe_open_shoot_view(object_base, views_base, ui_tid);
         }
     }
-    return original_ui_loop_tick(a, b, c, d);
+    uintptr_t res = original_ui_loop_tick(a, b, c, d);
+    if (draw_count > 0) {
+        __sync_lock_test_and_set(&sim_ui_wake_pending, 0);
+        if (sim_has_pending_ui_work()) {
+            sim_wake_ui_repaint();
+        }
+    }
+    return res;
 }
 #endif
 
@@ -124,7 +144,7 @@ static uintptr_t observe_draw(uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d
     uint64_t t1 = sim_now_us();
     sim_last_draw_us = (t1 >= sim_draw_t0_us) ? (uint32_t)(t1 - sim_draw_t0_us) : 0u;
     sim_draw_t0_us = 0;
-    if (getenv("SIM_AUTO_MENU") || access("/tmp/sim_auto_menu", F_OK) == 0) try_original_menu();
+    if (sim_is_auto_menu()) try_original_menu();
     else sim_maybe_open_shoot_view(object_base, views_base, ui_tid);
     return result;
 }
@@ -145,7 +165,7 @@ static uintptr_t observe_rm_execute(uintptr_t a, uintptr_t b, uintptr_t c, uintp
     return result;
 }
 
-/* Persistent /dev/mem cache (no O_SYNC) to eliminate per-draw mmap/munmap + TLB flushes */
+/* Persistent single 128 MB /dev/mem arena (lock-free pointer add), with 32-slot cache fallback. */
 struct surface_mapping {
     void *base;
     unsigned char *pixels;
@@ -153,6 +173,7 @@ struct surface_mapping {
     int cached;
 };
 
+#define SURF_ARENA_MAX_BYTES (128u * 1024u * 1024u)
 #define SURF_CACHE_SLOTS 32
 struct surf_cache_entry {
     uint32_t aligned_phys;
@@ -160,8 +181,37 @@ struct surf_cache_entry {
     void *base;
 };
 static pthread_mutex_t surf_cache_mtx = PTHREAD_MUTEX_INITIALIZER;
+static unsigned char * volatile surf_arena_base = NULL;
+static size_t surf_arena_len = 0u;
+static volatile int surf_arena_failed = 0;
 static struct surf_cache_entry surf_cache[SURF_CACHE_SLOTS];
 static unsigned surf_cache_used = 0;
+
+static void surf_arena_ensure(void)
+{
+    pthread_mutex_lock(&surf_cache_mtx);
+    if (!surf_arena_base && !surf_arena_failed) {
+        size_t full_len = (size_t)(SIM_GEN1_SURFACE_PHYS_END - SIM_GEN1_SURFACE_PHYS_START);
+        size_t try_len = full_len > SURF_ARENA_MAX_BYTES ? SURF_ARENA_MAX_BYTES : full_len;
+        if (memory_fd < 0) {
+            memory_fd = open("/dev/mem", O_RDWR | O_CLOEXEC);
+        }
+        if (memory_fd >= 0 && try_len > 0u) {
+            void *base = mmap(NULL, try_len, PROT_READ | PROT_WRITE, MAP_SHARED,
+                              memory_fd, (off_t)SIM_GEN1_SURFACE_PHYS_START);
+            if (base != MAP_FAILED) {
+                surf_arena_len = try_len;
+                __sync_synchronize();
+                surf_arena_base = (unsigned char *)base;
+            } else {
+                surf_arena_failed = 1;
+            }
+        } else {
+            surf_arena_failed = 1;
+        }
+    }
+    pthread_mutex_unlock(&surf_cache_mtx);
+}
 
 static int map_surface(uint32_t physical, size_t span, struct surface_mapping *m)
 {
@@ -169,6 +219,23 @@ static int map_surface(uint32_t physical, size_t span, struct surface_mapping *m
         physical >= SIM_GEN1_SURFACE_PHYS_END ||
         span > SIM_GEN1_SURFACE_PHYS_END - physical)
         return -5;
+
+    unsigned char *arena = surf_arena_base;
+    if (__builtin_expect(arena == NULL && !surf_arena_failed, 0)) {
+        surf_arena_ensure();
+        arena = surf_arena_base;
+    }
+    if (__builtin_expect(arena != NULL, 1)) {
+        size_t off = (size_t)(physical - SIM_GEN1_SURFACE_PHYS_START);
+        if (off <= surf_arena_len && span <= surf_arena_len - off) {
+            m->base = arena;
+            m->pixels = arena + off;
+            m->length = surf_arena_len;
+            m->cached = 1;
+            return 0;
+        }
+    }
+
     unsigned delta = physical & 4095u;
     uint32_t aligned_phys = physical & ~4095u;
     size_t need_len = (span + delta + 4095u) & ~(size_t)4095u;
@@ -689,6 +756,19 @@ void *dlopen(const char *path, int flags)
     }
     if (!native_dlopen) { errno = ENOSYS; return NULL; }
     void *handle = native_dlopen(path, flags);
+    if (!handle && path) {
+        static char logged_fails[8][128];
+        static int logged_count = 0;
+        int seen = 0;
+        for (int i = 0; i < logged_count; ++i) {
+            if (strcmp(logged_fails[i], path) == 0) { seen = 1; break; }
+        }
+        if (!seen && logged_count < 8) {
+            const char *err = dlerror();
+            snprintf(logged_fails[logged_count++], sizeof logged_fails[0], "%s", path);
+            sim_tline("SIM_DLOPEN_FAIL path=%s err=%s\n", path, err ? err : "unknown");
+        }
+    }
     if (handle && path && strstr(path, "libObj.so"))
         install(handle);
     if (handle && path && strstr(path, "viewUnified2.so")) {
@@ -701,6 +781,59 @@ void *dlopen(const char *path, int flags)
         }
     }
     return handle;
+}
+
+int dlclose(void *handle)
+{
+    /* Sony libObj.so:0x8a5076 can call dlclose(NULL) after a failed dlopen() lands in loaded_libs.
+     * Copy through volatile so -O3 cannot elide the guard via glibc's nonnull attribute on dlclose. */
+    void *volatile vh = handle;
+    if (!vh) return 0;
+    static int (*native_dlclose)(void *);
+    if (!native_dlclose) {
+#if defined(__arm__)
+        native_dlclose = dlvsym(RTLD_NEXT, "dlclose", "GLIBC_2.4");
+#else
+        native_dlclose = (int (*)(void *))dlsym(RTLD_NEXT, "dlclose");
+#endif
+    }
+    if (!native_dlclose) { errno = ENOSYS; return -1; }
+    return native_dlclose(handle);
+}
+
+/* Table-driven generic OSAL IPC shims for absent hardware DSP/RF queues.
+ * Queue 0x0092026f (temperature) is deliberately NOT in this table so RTLD_NEXT
+ * delegates it straight to libsim-temp-stub.so.
+ * Queue 0x011006e9 is left untouched until confirmed receiver-less in guest libs.
+ * osal_snd_sync_direct (0x0090013d/0x00900141) is left unhooked until its exact
+ * parameter count/signature is verified against guest libosal. */
+struct sim_osal_sync_stub_entry {
+    uint32_t queue;
+    const char *label;
+    int seen;
+};
+
+static struct sim_osal_sync_stub_entry sim_osal_sync_stubs[] = {
+    { 0x00924220u, "OSAL.sync.audio_level_meter", 0 },
+    { 0x014d8417u, "OSAL.sync.airplane_rf",       0 },
+    { 0x0147840cu, "OSAL.sync.wifi_net",          0 },
+    { 0x00920572u, "OSAL.sync.apo_power",         0 },
+};
+
+int osal_snd_sync_msg(uint32_t queue, void *message)
+{
+    static int (*native_sync)(uint32_t, void *);
+    for (size_t i = 0; i < sizeof sim_osal_sync_stubs / sizeof sim_osal_sync_stubs[0]; ++i) {
+        if (sim_osal_sync_stubs[i].queue == queue) {
+            if (!__sync_lock_test_and_set(&sim_osal_sync_stubs[i].seen, 1)) {
+                record(sim_osal_sync_stubs[i].label, queue);
+            }
+            return 0;
+        }
+    }
+    if (!native_sync) native_sync = dlsym(RTLD_NEXT, "osal_snd_sync_msg");
+    if (!native_sync) return -1;
+    return native_sync(queue, message);
 }
 
 int osal_snd_msg(uint32_t queue, void *message)

@@ -35,7 +35,9 @@ static uintptr_t software_slow_clear(uintptr_t thread, uintptr_t mask, uintptr_t
         for (unsigned i = 0; i < 4; ++i) rect[i] = ui_u32((void *)(gl + 0x60c + i * 4));
     if (rect[0] > 640 || rect[1] > 480 || rect[2] > 640 - rect[0] || rect[3] > 480 - rect[1])
         gemini_cpu_unsupported("GPE.clear.slow.scissor", rect[0]);
+#if SIM_GEN1_GEMINI_FINISH_FN != 0
     ((void (*)(void))(object_base + SIM_GEN1_GEMINI_FINISH_FN))();
+#endif
     if (mask & 0x4000) {
         struct surface_mapping mapping;
         if (map_surface((uint32_t)target[5], UI_PRESENT_BYTES, &mapping))

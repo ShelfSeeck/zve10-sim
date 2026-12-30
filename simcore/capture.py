@@ -721,10 +721,15 @@ class FramePipeline:
         self._pending_pages: list[tuple[int, int, int]] = []
         self._last_hash = -1
         self._last_cam_token: Any = None
+        self._last_pb_seq = -1
+        self._compose_gen = 0
         self._has_boot_frame = False
         self._latest_raw_bytes: bytes | None = None
         self._latest_frame: CapturedFrame | None = None
         self._latest_comp_jpg: bytes | None = None
+        self._playback_bg_rgb24: bytes | None = None
+        self._playback_bg_key: str = ""
+        self._playback_bg_seq = 0
         self._custom_cmos_rgb24: bytes | None = None
         self._custom_cmos_seq = 0
         self._black_jpg: bytes = lvc.encode_jpeg(
@@ -764,16 +769,41 @@ class FramePipeline:
             self._latest_raw_bytes = None
             self._latest_frame = None
             self._latest_comp_jpg = None
+            self._playback_bg_rgb24 = None
+            self._playback_bg_key = ""
+            self._playback_bg_seq += 1
+            self._last_pb_seq = -1
+            self._compose_gen += 1
 
     def set_camera_stack(self, camera_stack: Any) -> None:
         with self._cond:
             self._camera_stack = camera_stack
             self._last_cam_token = None
 
+    def set_playback_bg(self, rgb24: bytes | None, key: str = "", scene: str = "scenic") -> None:
+        with self._cond:
+            self._playback_bg_rgb24 = rgb24
+            self._playback_bg_key = key if rgb24 is not None else ""
+            self._playback_bg_seq += 1
+            self._last_hash = -1
+            self._latest_comp_jpg = None
+            self._compose_gen += 1
+        self.recompose(scene)
+
+    def has_playback_bg(self) -> bool:
+        with self._cond:
+            return self._playback_bg_rgb24 is not None
+
+    def get_effective_backdrop(self, scene: str) -> tuple[bytes | None, str, bool]:
+        with self._cond:
+            return self._effective_bg_locked(self._latest_frame, scene)
+
     def set_custom_cmos(self, rgb24: bytes | None, scene: str = "scenic") -> None:
         with self._cond:
             self._custom_cmos_rgb24 = rgb24
             self._custom_cmos_seq += 1
+            self._latest_comp_jpg = None
+            self._compose_gen += 1
         self.recompose(scene)
 
     def has_custom_cmos(self) -> bool:
@@ -833,6 +863,8 @@ class FramePipeline:
         with self._cond:
             self._last_hash = -1
             self._last_cam_token = None
+            self._last_pb_seq = -1
+            self._compose_gen += 1
             self._has_boot_frame = False
 
     def reset_to_black(self, powered: bool = False) -> None:
@@ -840,6 +872,10 @@ class FramePipeline:
         with self._cond:
             self._latest_raw_bytes = None
             self._latest_frame = None
+            self._playback_bg_rgb24 = None
+            self._playback_bg_key = ""
+            self._playback_bg_seq += 1
+            self._compose_gen += 1
             if not powered:
                 self._latest_comp_jpg = self._black_jpg
                 self.frame_seq += 1
@@ -850,12 +886,18 @@ class FramePipeline:
             self.guest_draw_ms = 0.0
             self.input_to_frame_ms = 0.0
 
-    def _effective_bg_locked(self, frame: CapturedFrame, scene: str) -> tuple[bytes | None, str]:
-        if frame.bg_rgb24 is not None:
-            return frame.bg_rgb24, f"playback:{frame.seq}"
-        if self._custom_cmos_rgb24 is not None and len(self._custom_cmos_rgb24) == frame.width * frame.height * 3:
-            return self._custom_cmos_rgb24, f"cmos:{self._custom_cmos_seq}"
-        return None, f"scene:{scene}"
+    def _effective_bg_locked(self, frame: CapturedFrame | None, scene: str) -> tuple[bytes | None, str, bool]:
+        w = frame.width if frame is not None else self._width
+        h = frame.height if frame is not None else self._height
+        expected = w * h * 3
+        if frame is not None and frame.bg_rgb24 is not None and len(frame.bg_rgb24) >= expected:
+            pb_seq = frame.metadata.get("playback_seq", 0) if frame.metadata else 0
+            return frame.bg_rgb24, f"playback:shm:{pb_seq}", True
+        if self._playback_bg_rgb24 is not None and len(self._playback_bg_rgb24) == expected:
+            return self._playback_bg_rgb24, f"playback:{self._playback_bg_key or self._playback_bg_seq}", True
+        if self._custom_cmos_rgb24 is not None and len(self._custom_cmos_rgb24) == expected:
+            return self._custom_cmos_rgb24, f"cmos:{self._custom_cmos_seq}", False
+        return None, f"scene:{scene}", False
 
     def capture_once(self, scene: str) -> bool:
         with self._state_lock:
@@ -904,11 +946,18 @@ class FramePipeline:
         cam_stack = self._camera_stack
         cam_token = cam_stack.liveview_cache_token() if (cam_stack is not None and scene != "raw_black") else None
         with self._cond:
-            if h == self._last_hash and cam_token == self._last_cam_token and self._has_boot_frame:
+            pb_seq = self._playback_bg_seq
+            if (
+                h == self._last_hash
+                and cam_token == self._last_cam_token
+                and pb_seq == self._last_pb_seq
+                and self._has_boot_frame
+            ):
                 return False
             self._last_hash = h
             self._last_cam_token = cam_token
-            bg_rgb24, source_key = self._effective_bg_locked(captured, scene)
+            self._last_pb_seq = pb_seq
+            bg_rgb24, source_key, is_playback = self._effective_bg_locked(captured, scene)
 
         comp_jpg = lvc.compose_raw_to_jpeg(
             captured.data,
@@ -920,6 +969,7 @@ class FramePipeline:
             bg_rgb24=bg_rgb24,
             camera_stack=cam_stack,
             source_key=source_key,
+            bypass_isp=is_playback,
         )
         now = time.monotonic()
         cap_ms = round((now - t0) * 1000.0, 2)
@@ -940,6 +990,7 @@ class FramePipeline:
             self._latest_frame = captured
             self._latest_comp_jpg = comp_jpg
             self._has_boot_frame = True
+            self._compose_gen += 1
             self.frame_seq += 1
             self._cond.notify_all()
         return True
@@ -949,24 +1000,45 @@ class FramePipeline:
         cam_token = cam_stack.liveview_cache_token() if (cam_stack is not None and scene != "raw_black") else None
         with self._cond:
             frame = self._latest_frame
+            self._compose_gen += 1
+            my_gen = self._compose_gen
             if frame is None:
                 self._last_cam_token = cam_token
+                self._latest_comp_jpg = None
                 self.frame_seq += 1
                 self._cond.notify_all()
                 return
-            bg_rgb24, source_key = self._effective_bg_locked(frame, scene)
-            self._latest_comp_jpg = lvc.compose_raw_to_jpeg(
-                frame.data,
-                scene,
-                quality=80,
-                width=frame.width,
-                height=frame.height,
-                pixel_format=frame.pixel_format,
-                bg_rgb24=bg_rgb24,
-                camera_stack=cam_stack,
-                source_key=source_key,
-            )
+            my_seq = self.frame_seq
+            pb_seq = self._playback_bg_seq
+            cmos_seq = self._custom_cmos_seq
+            bg_rgb24, source_key, is_playback = self._effective_bg_locked(frame, scene)
+
+        # Compose outside self._cond so slow ISP/JPEG encoding never blocks HTTP readers or capture.
+        comp_jpg = lvc.compose_raw_to_jpeg(
+            frame.data,
+            scene,
+            quality=80,
+            width=frame.width,
+            height=frame.height,
+            pixel_format=frame.pixel_format,
+            bg_rgb24=bg_rgb24,
+            camera_stack=cam_stack,
+            source_key=source_key,
+            bypass_isp=is_playback,
+        )
+
+        with self._cond:
+            if (
+                self._compose_gen != my_gen
+                or self._latest_frame is not frame
+                or self.frame_seq != my_seq
+                or self._playback_bg_seq != pb_seq
+                or self._custom_cmos_seq != cmos_seq
+            ):
+                return
+            self._latest_comp_jpg = comp_jpg
             self._last_cam_token = cam_token
+            self._last_pb_seq = pb_seq
             self.frame_seq += 1
             self._cond.notify_all()
 
@@ -976,19 +1048,18 @@ class FramePipeline:
             if not powered:
                 return self._black_jpg, seq
             jpg = self._latest_comp_jpg
-            cmos = self._custom_cmos_rgb24
-            cmos_seq = self._custom_cmos_seq
+            bg_rgb24, source_key, is_playback = self._effective_bg_locked(None, scene)
             w, h = self._width, self._height
             cam_stack = self._camera_stack
         if jpg is None:
-            skey = f"cmos:{cmos_seq}" if (cmos is not None and len(cmos) == w * h * 3) else f"scene:{scene}"
             bg_rgb = lvc.get_processed_backdrop_rgb24(
                 scene,
                 width=w,
                 height=h,
-                bg_rgb24=cmos if (cmos is not None and len(cmos) == w * h * 3) else None,
+                bg_rgb24=bg_rgb24,
                 camera_stack=cam_stack,
-                source_key=skey,
+                source_key=source_key,
+                bypass_isp=is_playback,
             )
             jpg = lvc.encode_jpeg_rgb24(bg_rgb, quality=80, width=w, height=h)
         return jpg, seq
@@ -997,11 +1068,7 @@ class FramePipeline:
         with self._cond:
             frame = self._latest_frame
             seq = self.frame_seq
-            if frame is not None:
-                bg_rgb24, source_key = self._effective_bg_locked(frame, scene)
-            else:
-                bg_rgb24 = self._custom_cmos_rgb24
-                source_key = f"cmos:{self._custom_cmos_seq}" if bg_rgb24 is not None else f"scene:{scene}"
+            bg_rgb24, source_key, is_playback = self._effective_bg_locked(frame, scene)
             w, h = self._width, self._height
             cam_stack = self._camera_stack
         if not powered:
@@ -1024,15 +1091,17 @@ class FramePipeline:
                 bg_rgb24=bg_rgb24,
                 camera_stack=cam_stack,
                 source_key=source_key,
+                bypass_isp=is_playback,
             )
             return lvc.encode_png_rgb24(comp_rgb, compress_level=1, width=frame.width, height=frame.height), seq
         proc_rgb = lvc.get_processed_backdrop_rgb24(
             scene,
             width=w,
             height=h,
-            bg_rgb24=bg_rgb24 if (bg_rgb24 is not None and len(bg_rgb24) == w * h * 3) else None,
+            bg_rgb24=bg_rgb24,
             camera_stack=cam_stack,
             source_key=source_key,
+            bypass_isp=is_playback,
         )
         return lvc.encode_png_rgb24(proc_rgb, compress_level=1, width=w, height=h), seq
 
@@ -1052,22 +1121,21 @@ class FramePipeline:
                 self._cond.wait(timeout=timeout)
             seq = self.frame_seq
             jpg = self._black_jpg if not powered else self._latest_comp_jpg
-            cmos = self._custom_cmos_rgb24
-            cmos_seq = self._custom_cmos_seq
+            bg_rgb24, source_key, is_playback = self._effective_bg_locked(None, scene)
             w, h = self._width, self._height
             cam_stack = self._camera_stack
         if jpg is None:
             if not powered:
                 jpg = self._black_jpg
             else:
-                skey = f"cmos:{cmos_seq}" if (cmos is not None and len(cmos) == w * h * 3) else f"scene:{scene}"
                 bg_rgb = lvc.get_processed_backdrop_rgb24(
                     scene,
                     width=w,
                     height=h,
-                    bg_rgb24=cmos if (cmos is not None and len(cmos) == w * h * 3) else None,
+                    bg_rgb24=bg_rgb24,
                     camera_stack=cam_stack,
-                    source_key=skey,
+                    source_key=source_key,
+                    bypass_isp=is_playback,
                 )
                 jpg = lvc.encode_jpeg_rgb24(bg_rgb, quality=80, width=w, height=h)
         return jpg, seq

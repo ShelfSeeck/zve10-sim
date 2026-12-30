@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import shutil
+from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -67,6 +70,99 @@ def _install_backup_bin(setting_dst: Path, bk_src: Path, lang: str, require_upst
         (setting_dst / "Backup.bak").write_bytes(stub)
 
 
+def _entry_sig(path: Path) -> dict[str, Any]:
+    if path.is_symlink():
+        return {"symlink": os.readlink(path)}
+    h = hashlib.sha256()
+    with path.open("rb") as fp:
+        for chunk in iter(lambda: fp.read(65536), b""):
+            h.update(chunk)
+    return {"size": path.stat().st_size, "sha256": h.hexdigest()}
+
+
+def _is_dcim_rel(rel: str) -> bool:
+    parts = PurePosixPath(rel).parts
+    return bool(parts) and parts[0].upper() == "DCIM"
+
+
+def _cleanup_previous_sd_overlay(
+    sd_dst: Path,
+    manifest_path: Path,
+    keep_rels: set[str],
+) -> None:
+    if not manifest_path.is_file():
+        return
+    try:
+        prev = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        prev = {}
+    if not isinstance(prev, dict):
+        prev = {}
+
+    base = sd_dst.resolve()
+    pruned_dirs: set[Path] = set()
+    for rel, recorded in prev.items():
+        if rel in keep_rels or _is_dcim_rel(rel):
+            continue
+        if ".." in PurePosixPath(rel).parts:
+            continue
+        dst = (sd_dst / rel).resolve()
+        if base not in dst.parents:
+            continue
+        if not (dst.is_symlink() or dst.is_file()):
+            continue
+        try:
+            if isinstance(recorded, dict) and _entry_sig(dst) == recorded:
+                dst.unlink()
+                cur = dst.parent
+                while cur != base and base in cur.parents:
+                    if cur.name.upper() == "DCIM" and cur.parent == base:
+                        break
+                    pruned_dirs.add(cur)
+                    cur = cur.parent
+        except OSError:
+            continue
+
+    for d in sorted(pruned_dirs, key=lambda p: len(p.parts), reverse=True):
+        try:
+            d.rmdir()
+        except OSError:
+            pass
+
+    if not keep_rels:
+        try:
+            manifest_path.unlink()
+        except OSError:
+            pass
+
+
+def _apply_sd_overlay(sd_dst: Path, ov_dir: Path, manifest_path: Path) -> None:
+    written: dict[str, dict[str, Any]] = {}
+    base = sd_dst.resolve()
+    for src in sorted(ov_dir.rglob("*")):
+        if src.is_dir() and not src.is_symlink():
+            continue
+        rel = src.relative_to(ov_dir).as_posix()
+        dst = (sd_dst / rel).resolve()
+        if base not in dst.parents:
+            continue
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if dst.is_symlink() or dst.is_file():
+            dst.unlink()
+        shutil.copy2(src, dst, follow_symlinks=False)
+        written[rel] = _entry_sig(dst)
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    manifest_path.write_text(json.dumps(written, sort_keys=True), encoding="utf-8")
+
+
+def _seed_sd_directory(sd_dst: Path, model_code: str) -> None:
+    try:
+        from .make_sd_card import seed_sd_dir as _seed_sd_dir
+    except ImportError:
+        from make_sd_card import seed_sd_dir as _seed_sd_dir
+    _seed_sd_dir(sd_dst, model_code=model_code)
+
+
 def ensure_nand_dir(
     lang: str = "cn",
     force_reset: bool = False,
@@ -76,6 +172,7 @@ def ensure_nand_dir(
     backup_bins: dict[str, str] | None = None,
     setting_rel: str = "work/setting",
     require_upstream: bool = False,
+    model_code: str = "ILCE-ZV-E10",
 ) -> Path:
     target = nand_dir or NAND_DIR
     base_up = upstream_dir or _resolve_zve10_qemu_dir()
@@ -83,6 +180,13 @@ def ensure_nand_dir(
     log_dst = target / "log"
     sd_dst = target / "sd"
     lang_file = target / ".lang"
+    sd_manifest = target / ".sd_overlay_manifest.json"
+
+    ov_dir: Path | None = None
+    if sd_overlay:
+        ov_dir = Path(sd_overlay)
+        if not ov_dir.is_dir():
+            raise FileNotFoundError(f"sd_overlay directory not found: {sd_overlay}")
 
     if force_reset or not setting_dst.is_dir():
         if target.exists():
@@ -106,18 +210,7 @@ def ensure_nand_dir(
         (mode_dir / "preload").write_text("", encoding="utf-8")
 
         log_dst.mkdir(parents=True, exist_ok=True)
-
-        sd_src = ROOT / "work" / "sd_card"
-        if not sd_src.exists() and require_upstream:
-            try:
-                from scripts import make_sd_card as _make_sd_card
-                _make_sd_card.main()
-            except Exception:
-                pass
-        if sd_src.exists():
-            shutil.copytree(sd_src, sd_dst)
-        else:
-            sd_dst.mkdir(parents=True, exist_ok=True)
+        _seed_sd_directory(sd_dst, model_code=model_code)
         lang_file.write_text(f"{lang}\n", encoding="utf-8")
     else:
         log_dst.mkdir(parents=True, exist_ok=True)
@@ -128,11 +221,16 @@ def ensure_nand_dir(
             _install_backup_bin(setting_dst, bk_src, lang, require_upstream=require_upstream)
             lang_file.write_text(f"{lang}\n", encoding="utf-8")
 
-    if sd_overlay:
-        ov = Path(sd_overlay)
-        if not ov.is_dir():
-            raise FileNotFoundError(f"sd_overlay directory not found: {sd_overlay}")
-        shutil.copytree(ov, sd_dst, dirs_exist_ok=True)
+    new_ov_rels: set[str] = set()
+    if ov_dir is not None:
+        new_ov_rels = {
+            src.relative_to(ov_dir).as_posix()
+            for src in ov_dir.rglob("*")
+            if not (src.is_dir() and not src.is_symlink())
+        }
+    _cleanup_previous_sd_overlay(sd_dst, sd_manifest, new_ov_rels)
+    if ov_dir is not None:
+        _apply_sd_overlay(sd_dst, ov_dir, sd_manifest)
 
     return target
 

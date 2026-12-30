@@ -130,6 +130,9 @@ class SerialBus:
                             self._wait_events.pop(wait_prefix, None)
 
     def dispatch_line(self, line: str, gen: int) -> bool:
+        line = line.strip("\r")
+        if not line:
+            return False
         exact_cb = self._exact_handlers.get(line)
         if exact_cb is not None:
             if exact_cb(line, gen):
@@ -269,7 +272,7 @@ class SerialBus:
                         nl = buf.find(b"\n")
                         if nl < 0:
                             break
-                        line = bytes(buf[:nl]).decode("utf-8", errors="replace").rstrip("\r")
+                        line = bytes(buf[:nl]).decode("utf-8", errors="replace").strip("\r")
                         del buf[: nl + 1]
                         if line:
                             if self.exception_policy == "fault_halt":

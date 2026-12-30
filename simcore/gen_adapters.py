@@ -21,6 +21,7 @@ from .capture import (
     QmpScreendumpSource,
 )
 from .config import BootOptions, ROOT, validate_uart_token
+from .input_bridge import send_uart_key_event
 from .resources import validate_override_path
 from .target_base import CameraTargetAdapter, FirmwareFault, PreflightResult, TargetManifest
 
@@ -443,12 +444,7 @@ class Gen1AstraAdapter(CameraTargetAdapter):
         resolved = self.resolve_key_code(code)
         validate_uart_token(resolved, "code")
         validate_uart_token(action, "action")
-        if action == "long":
-            serial.send_cmd(f"KEYIN {resolved} press")
-            time.sleep(max(0.05, min(10.0, hold_ms / 1000.0)))
-            serial.send_cmd(f"KEYIN {resolved} release")
-        else:
-            serial.send_cmd(f"KEYIN {resolved} {action}")
+        send_uart_key_event(serial, resolved, action, hold_ms)
         return {"ok": True, "transport": "uart"}
 
     def send_dial(self, target: str, delta: int, serial: Any) -> dict[str, Any]:

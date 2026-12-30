@@ -26,6 +26,7 @@ class StorageManager:
         backup_bins: dict[str, str] | None = None,
         kmods: list[str] | None = None,
         patch_imdb_enabled: bool = True,
+        model_code: str = "ILCE-ZV-E10",
     ) -> None:
         self.last_cpio: Path | None = None
         self.work_dir: Path = work_dir or (ROOT / "work")
@@ -35,6 +36,7 @@ class StorageManager:
         self.backup_bins: dict[str, str] | None = backup_bins
         self.kmods: list[str] | None = kmods
         self.patch_imdb_enabled: bool = patch_imdb_enabled
+        self.model_code: str = model_code
 
     def ensure_nand(
         self,
@@ -53,6 +55,7 @@ class StorageManager:
             upstream_dir=upstream_dir or self.upstream_dir,
             backup_bins=backup_bins or self.backup_bins,
             require_upstream=require_upstream,
+            model_code=self.model_code,
         )
         self.nand_dir = path
         return path
@@ -133,7 +136,7 @@ class StorageManager:
                     name = "sd/" + name[len("mnt/sd/"):]
                 if not (
                     name.startswith("setting/mode/")
-                    or name == "setting/kemco.txt"
+                    or name in ("setting/kemco.txt", "setting/Backup.bin", "setting/Backup.bak")
                     or name.startswith("log/")
                     or name.startswith("sd/")
                 ):
@@ -165,12 +168,57 @@ class StorageManager:
                             pass
         return count
 
+    def _sync_guest_dcim_diff(self, rpc: Any, log_cb: Any = None) -> None:
+        """Pull only guest-created or size-changed /mnt/sd/DCIM files, preserving host captures."""
+        try:
+            res = rpc.exec_sh(
+                "(cd / && for d in mnt/sd/DCIM/*; do [ -e \"$d\" ] || continue; "
+                "if [ -f \"$d\" ]; then ls -ln \"$d\"; "
+                "elif [ -d \"$d\" ]; then for f in \"$d\"/*; do [ -f \"$f\" ] && ls -ln \"$f\"; done; fi; "
+                "done) 2>/dev/null || true",
+                timeout=4.0,
+            )
+        except Exception as exc:
+            if log_cb:
+                log_cb(f"[sim] persist dcim diff skipped: {exc}")
+            return
+        stdout = str(res.get("stdout", "") if isinstance(res, dict) else "")
+        if not stdout.strip():
+            return
+        sd_root = (self.nand_dir / "sd").resolve()
+        for raw_line in stdout.splitlines():
+            parts = raw_line.split()
+            if len(parts) < 9:
+                continue
+            rel = parts[-1].lstrip("./")
+            if not rel.startswith("mnt/sd/DCIM/") or rel.endswith(".simtmp"):
+                continue
+            if ".." in PurePosixPath(rel).parts:
+                continue
+            try:
+                guest_size = int(parts[4])
+            except ValueError:
+                continue
+            sub_rel = rel[len("mnt/sd/"):]
+            local_p = (sd_root / sub_rel).resolve()
+            if sd_root not in local_p.parents:
+                continue
+            if local_p.is_file() and local_p.stat().st_size == guest_size:
+                continue
+            try:
+                data = rpc.get_file("/" + rel, timeout=10.0)
+                self.sync_file_to_nand("/" + rel, data)
+            except Exception as exc:
+                if log_cb:
+                    log_cb(f"[sim] persist dcim pull warn ({rel}): {exc}")
+
     def sync_from_guest(self, rpc: Any, log_cb: Any = None) -> None:
         cfg_ok = False
         try:
             rpc.exec_sh(
                 "rm -f /tmp/.sim_persist_cfg.tar 2>/dev/null; "
-                "tar -C / -cf /tmp/.sim_persist_cfg.tar setting/mode setting/kemco.txt 2>/dev/null || true",
+                "tar -C / -cf /tmp/.sim_persist_cfg.tar setting/mode setting/kemco.txt "
+                "setting/Backup.bin setting/Backup.bak 2>/dev/null || true",
                 timeout=4.0,
             )
             cfg_ok = True
@@ -187,12 +235,18 @@ class StorageManager:
         try:
             rpc.exec_sh(
                 "rm -f /log/AccessLog.dat /log/AccessLog.bak /tmp/.sim_persist_data.tar 2>/dev/null; "
-                "tar -C / -cf /tmp/.sim_persist_data.tar log mnt/sd 2>/dev/null || true",
+                "files='log'; "
+                "for e in /mnt/sd/*; do [ -e \"$e\" ] || continue; "
+                "[ \"$e\" = '/mnt/sd/DCIM' ] && continue; "
+                "files=\"$files ${e#/}\"; done; "
+                "tar -C / -cf /tmp/.sim_persist_data.tar $files 2>/dev/null || true",
                 timeout=8.0,
             )
             data_ok = True
-            data_bytes = rpc.get_file("/tmp/.sim_persist_data.tar", timeout=25.0)
-            self.unpack_persist_tar(data_bytes, sync_roots=("log", "sd"))
+            data_bytes = rpc.get_file("/tmp/.sim_persist_data.tar", timeout=12.0)
+            # Never mirror-delete host sd/ files so unsynced host captures remain intact.
+            self.unpack_persist_tar(data_bytes, sync_roots=("log",))
+            self._sync_guest_dcim_diff(rpc, log_cb=log_cb)
         except Exception as exc:
             if log_cb:
                 log_cb(f"[sim] persist data sync warn: {exc}")
@@ -212,6 +266,11 @@ class StorageManager:
         scene: str,
         out_dir: Path | None = None,
         frame: CapturedFrame | None = None,
+        *,
+        camera_stack: Any = None,
+        bg_rgb24: bytes | None = None,
+        source_key: str | None = None,
+        bypass_isp: bool = False,
     ) -> dict[str, Any]:
         target_dir = out_dir or (ROOT / "output" / "screenshots")
         target_dir.mkdir(parents=True, exist_ok=True)
@@ -219,13 +278,19 @@ class StorageManager:
         comp_p = target_dir / f"shot_{ts}_composed.png"
         raw_p = target_dir / f"shot_{ts}_raw.png"
         if frame is not None:
+            eff_bg = frame.bg_rgb24 if frame.bg_rgb24 is not None else bg_rgb24
+            eff_bypass = True if frame.bg_rgb24 is not None else bypass_isp
+            eff_key = source_key or ("playback:shm" if frame.bg_rgb24 is not None else None)
             comp_rgb = lvc.compose_raw_to_rgb24(
                 frame.data,
                 scene,
                 width=frame.width,
                 height=frame.height,
                 pixel_format=frame.pixel_format,
-                bg_rgb24=frame.bg_rgb24,
+                bg_rgb24=eff_bg,
+                camera_stack=camera_stack,
+                source_key=eff_key,
+                bypass_isp=eff_bypass,
             )
             comp_p.write_bytes(
                 lvc.encode_png_rgb24(comp_rgb, compress_level=1, width=frame.width, height=frame.height)
@@ -242,7 +307,14 @@ class StorageManager:
                 )
             )
         elif raw_bytes is not None:
-            comp_rgb = lvc.compose_raw_to_rgb24(raw_bytes, scene)
+            comp_rgb = lvc.compose_raw_to_rgb24(
+                raw_bytes,
+                scene,
+                bg_rgb24=bg_rgb24,
+                camera_stack=camera_stack,
+                source_key=source_key,
+                bypass_isp=bypass_isp,
+            )
             comp_p.write_bytes(lvc.encode_png_rgb24(comp_rgb, compress_level=1))
             raw_p.write_bytes(lvc.encode_png(lvc.decode_raw_rgba(raw_bytes), compress_level=1))
         return {"ok": True, "composed": str(comp_p), "raw": str(raw_p)}
